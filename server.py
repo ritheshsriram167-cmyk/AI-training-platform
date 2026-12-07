@@ -109,16 +109,95 @@ def detect_cpu_model():
     return platform.processor() or f"{platform.machine()} CPU"
 
 
+_CPU_USAGE_STATE = {"lock": threading.Lock(), "prev_total": None, "prev_cores": {}}
+
+
+def _read_linux_proc_stat():
+    lines = {}
+    with open("/proc/stat", "r", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("cpu"):
+                parts = line.split()
+                if len(parts) >= 5:
+                    vals = [int(x) for x in parts[1:]]
+                    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+                    total = sum(vals)
+                    lines[parts[0]] = (idle, total)
+    return lines
+
+
+def detect_cpu_usage_pct(total_cores=4):
+    per_core = []
+    overall_pct = 0.0
+    try:
+        if sys.platform.startswith("linux") and os.path.exists("/proc/stat"):
+            cur = _read_linux_proc_stat()
+            with _CPU_USAGE_STATE["lock"]:
+                prev = _CPU_USAGE_STATE.get("prev_cores") or {}
+                if "cpu" in cur and "cpu" in prev:
+                    d_idle = cur["cpu"][0] - prev["cpu"][0]
+                    d_tot = cur["cpu"][1] - prev["cpu"][1]
+                    if d_tot > 0:
+                        overall_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_tot) * 100.0)), 1)
+                else:
+                    try:
+                        load1 = os.getloadavg()[0]
+                        overall_pct = round(min(100.0, max(0.0, (load1 / max(1, total_cores)) * 100.0)), 1)
+                    except Exception:
+                        overall_pct = 0.0
+                for idx in range(max(1, total_cores)):
+                    key = f"cpu{idx}"
+                    if key in cur and key in prev:
+                        di = cur[key][0] - prev[key][0]
+                        dt = cur[key][1] - prev[key][1]
+                        pct = round(max(0.0, min(100.0, (1.0 - di / dt) * 100.0)), 1) if dt > 0 else overall_pct
+                        per_core.append(pct)
+                    else:
+                        per_core.append(overall_pct)
+                _CPU_USAGE_STATE["prev_cores"] = cur
+            return overall_pct, per_core
+
+        if os.name == "nt":
+            class _FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
+
+            def _ft_int(ft):
+                return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+            idle_ft, kernel_ft, user_ft = _FILETIME(), _FILETIME(), _FILETIME()
+            if ctypes.windll.kernel32.GetSystemTimes(
+                ctypes.byref(idle_ft), ctypes.byref(kernel_ft), ctypes.byref(user_ft)
+            ):
+                idle_t = _ft_int(idle_ft)
+                total_t = _ft_int(kernel_ft) + _ft_int(user_ft)
+                with _CPU_USAGE_STATE["lock"]:
+                    prev_tot = _CPU_USAGE_STATE.get("prev_total")
+                    if prev_tot is not None:
+                        d_idle = idle_t - prev_tot[0]
+                        d_tot = total_t - prev_tot[1]
+                        if d_tot > 0:
+                            overall_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_tot) * 100.0)), 1)
+                    _CPU_USAGE_STATE["prev_total"] = (idle_t, total_t)
+                return overall_pct, []
+    except Exception:
+        pass
+    return overall_pct, per_core
+
+
 def detect_gpu_info():
     gpu = {
         "available": False,
         "count": 0,
         "name": "None detected (Browser WebGL/WebGPU fallback)",
         "vramTotalMB": 0,
+        "vramUsedMB": 0,
         "vramFreeMB": 0,
+        "vramPct": 0.0,
+        "computePct": 0.0,
         "gpuCores": 0,
         "smCount": 0,
         "source": "none",
+        "gpus": [],
     }
 
     # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows)
@@ -126,7 +205,7 @@ def detect_gpu_info():
         proc = subprocess.run(
             [
                 "nvidia-smi",
-                "--query-gpu=name,memory.total,memory.free",
+                "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,memory.free",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -136,41 +215,100 @@ def detect_gpu_info():
         )
         if proc.returncode == 0 and proc.stdout.strip():
             lines = [ln.strip() for ln in proc.stdout.strip().splitlines() if ln.strip()]
-            first_parts = [p.strip() for p in lines[0].split(",")]
             total_vram = 0
+            used_vram = 0
             free_vram = 0
-            for ln in lines:
+            sum_util = 0.0
+            gpu_items = []
+            for fallback_idx, ln in enumerate(lines):
                 parts = [p.strip() for p in ln.split(",")]
-                if len(parts) >= 3:
+                if len(parts) >= 6:
                     try:
-                        total_vram += int(float(parts[1]))
-                        free_vram += int(float(parts[2]))
+                        idx = int(float(parts[0]))
                     except ValueError:
-                        pass
-            gpu["available"] = True
-            gpu["count"] = len(lines)
-            gpu["name"] = first_parts[0] if first_parts else "NVIDIA CUDA GPU"
-            gpu["vramTotalMB"] = total_vram
-            gpu["vramFreeMB"] = free_vram
-            gpu["source"] = "nvidia-smi"
+                        idx = fallback_idx
+                    gname = parts[1] or "NVIDIA CUDA GPU"
+                    try:
+                        util = max(0.0, min(100.0, float(parts[2])))
+                    except ValueError:
+                        util = 0.0
+                    try:
+                        m_used = int(float(parts[3]))
+                    except ValueError:
+                        m_used = 0
+                    try:
+                        m_total = int(float(parts[4]))
+                    except ValueError:
+                        m_total = 0
+                    try:
+                        m_free = int(float(parts[5]))
+                    except ValueError:
+                        m_free = max(0, m_total - m_used)
+                    total_vram += m_total
+                    used_vram += m_used
+                    free_vram += m_free
+                    sum_util += util
+                    gpu_items.append({
+                        "index": idx,
+                        "name": gname,
+                        "computePct": round(util, 1),
+                        "vramUsedMB": m_used,
+                        "vramTotalMB": m_total,
+                        "vramFreeMB": m_free,
+                        "vramPct": round((m_used / m_total) * 100.0, 1) if m_total > 0 else 0.0,
+                    })
+            if gpu_items:
+                gpu["available"] = True
+                gpu["count"] = len(gpu_items)
+                gpu["name"] = gpu_items[0]["name"]
+                gpu["vramTotalMB"] = total_vram
+                gpu["vramUsedMB"] = used_vram
+                gpu["vramFreeMB"] = free_vram
+                gpu["vramPct"] = round((used_vram / total_vram) * 100.0, 1) if total_vram > 0 else 0.0
+                gpu["computePct"] = round(sum_util / len(gpu_items), 1)
+                gpu["source"] = "nvidia-smi"
+                gpu["gpus"] = gpu_items
     except Exception:
         pass
 
-    # 2. Enrich CUDA SM / core estimate if PyTorch is installed in runtime (e.g. Kaggle/Colab)
+    # 2. Enrich CUDA SM / core estimate & per-GPU fallback if PyTorch is installed (Kaggle/Colab)
     try:
         import torch  # type: ignore
 
         if torch.cuda.is_available():
+            dev_count = int(torch.cuda.device_count())
             props = torch.cuda.get_device_properties(0)
             sm_count = int(getattr(props, "multi_processor_count", 0) or 0)
             major = int(getattr(props, "major", 7) or 7)
             # Standard cores per SM: Volta/Turing(7.x)=64, Ampere(8.0)=64, Ampere(8.6+/8.9)=128, Hopper(9.0)=128
             cores_per_sm = 128 if (major >= 9 or (major == 8 and getattr(props, "minor", 0) >= 6)) else 64
             gpu["available"] = True
-            gpu["count"] = max(gpu["count"], int(torch.cuda.device_count()))
+            gpu["count"] = max(gpu["count"], dev_count)
             if gpu["source"] == "none":
-                gpu["name"] = str(torch.cuda.get_device_name(0))
-                gpu["vramTotalMB"] = round(props.total_memory / (1024 * 1024))
+                items = []
+                tot_v = 0
+                used_v = 0
+                for d_idx in range(dev_count):
+                    d_props = torch.cuda.get_device_properties(d_idx)
+                    d_tot = round(d_props.total_memory / (1024 * 1024))
+                    d_used = round(torch.cuda.memory_allocated(d_idx) / (1024 * 1024))
+                    tot_v += d_tot
+                    used_v += d_used
+                    items.append({
+                        "index": d_idx,
+                        "name": str(torch.cuda.get_device_name(d_idx)),
+                        "computePct": 0.0,
+                        "vramUsedMB": d_used,
+                        "vramTotalMB": d_tot,
+                        "vramFreeMB": max(0, d_tot - d_used),
+                        "vramPct": round((d_used / d_tot) * 100.0, 1) if d_tot > 0 else 0.0,
+                    })
+                gpu["gpus"] = items
+                gpu["name"] = items[0]["name"] if items else str(torch.cuda.get_device_name(0))
+                gpu["vramTotalMB"] = tot_v
+                gpu["vramUsedMB"] = used_v
+                gpu["vramFreeMB"] = max(0, tot_v - used_v)
+                gpu["vramPct"] = round((used_v / tot_v) * 100.0, 1) if tot_v > 0 else 0.0
                 gpu["source"] = "torch.cuda"
             gpu["smCount"] = sm_count
             gpu["gpuCores"] = sm_count * cores_per_sm * gpu["count"] if sm_count > 0 else 0
@@ -210,6 +348,10 @@ def scan_environment():
         storage = {"path": target_path, "totalBytes": 0, "usedBytes": 0, "freeBytes": 0, "freeGB": 0, "totalGB": 0}
 
     mem_total_mb, mem_free_mb = detect_system_memory_info()
+    mem_used_mb = max(0, mem_total_mb - mem_free_mb) if mem_total_mb > 0 else 0
+    ram_pct = round((mem_used_mb / mem_total_mb) * 100.0, 1) if mem_total_mb > 0 else 0.0
+    cpu_usage_pct, per_core_pct = detect_cpu_usage_pct(total_cores)
+
     return {
         "ok": True,
         "source": "python-env-scanner",
@@ -225,8 +367,12 @@ def scan_environment():
         "cpu": {
             "totalCores": total_cores,
             "model": detect_cpu_model(),
+            "usagePct": cpu_usage_pct,
+            "perCorePct": per_core_pct,
             "memoryTotalMB": mem_total_mb,
             "memoryFreeMB": mem_free_mb,
+            "memoryUsedMB": mem_used_mb,
+            "memoryPct": ram_pct,
         },
         "gpu": detect_gpu_info(),
         "storage": storage,

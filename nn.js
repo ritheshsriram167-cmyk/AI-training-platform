@@ -963,8 +963,10 @@
     const isObj = envOrCores && typeof envOrCores === 'object';
     const rawCores = isObj ? envOrCores.totalCores ?? envOrCores.cpuCores : envOrCores;
     const totalCores = Number.isFinite(Number(rawCores)) && Number(rawCores) >= 2 ? Math.floor(Number(rawCores)) : 4;
+    const offloadEnabled = isObj && envOrCores.offloadEnabled === false ? false : true;
     const animationCores = totalCores >= 5 ? 2 : 1;
-    const offloadCores = totalCores >= 8 ? 2 : totalCores >= 4 ? 1 : 0;
+    const rawOffload = totalCores >= 8 ? 2 : totalCores >= 4 ? 1 : 0;
+    const offloadCores = offloadEnabled ? rawOffload : 0;
     const trainingCores = Math.max(1, totalCores - animationCores - offloadCores);
 
     const gpuInfo = isObj ? envOrCores.gpu || {} : {};
@@ -972,22 +974,66 @@
     const storageInfo = isObj ? envOrCores.storage || {} : {};
     const gpuAvailable = Boolean(gpuInfo.available);
     const gpuCount = gpuAvailable ? Math.max(1, Number(gpuInfo.count) || 1) : 0;
+    const vramTotalMB = Number(gpuInfo.vramTotalMB) || 0;
+    const vramUsedMB = Number(gpuInfo.vramUsedMB) || 0;
+    const vramFreeMB = Number(gpuInfo.vramFreeMB) || (vramTotalMB > 0 ? Math.max(0, vramTotalMB - vramUsedMB) : 0);
+    const memoryTotalMB = Number(isObj ? envOrCores.memoryTotalMB ?? cpuInfo.memoryTotalMB : 0) || 0;
+    const memoryFreeMB = Number(isObj ? envOrCores.memoryFreeMB ?? cpuInfo.memoryFreeMB : 0) || 0;
+    const memoryUsedMB =
+      Number(isObj ? envOrCores.memoryUsedMB ?? cpuInfo.memoryUsedMB : 0) ||
+      (memoryTotalMB > 0 && memoryFreeMB >= 0 ? Math.max(0, memoryTotalMB - memoryFreeMB) : 0);
+    const gpus =
+      Array.isArray(gpuInfo.gpus) && gpuInfo.gpus.length > 0
+        ? gpuInfo.gpus.map((g, idx) => ({
+            index: Number.isFinite(Number(g.index)) ? Number(g.index) : idx,
+            name: g.name || gpuInfo.name || `GPU ${idx + 1}`,
+            computePct: Number(g.computePct) || 0,
+            vramUsedMB: Number(g.vramUsedMB) || 0,
+            vramTotalMB: Number(g.vramTotalMB) || 0,
+            vramFreeMB: Number(g.vramFreeMB) || 0,
+            vramPct: Number(g.vramPct) || 0,
+          }))
+        : gpuAvailable
+          ? [
+              {
+                index: 0,
+                name: gpuInfo.name || 'Browser WebGL/WebGPU',
+                computePct: Number(gpuInfo.computePct) || 0,
+                vramUsedMB,
+                vramTotalMB,
+                vramFreeMB,
+                vramPct: vramTotalMB > 0 ? Math.round((vramUsedMB / vramTotalMB) * 1000) / 10 : 0,
+              },
+            ]
+          : [];
+
     return {
       totalCores,
       animationCores,
       offloadCores,
       trainingCores,
+      offloadEnabled,
       environment: isObj ? envOrCores.environment || 'Browser Runtime' : 'Browser Runtime',
       isCloud: Boolean(isObj && envOrCores.isCloud),
       cpuModel: (isObj ? envOrCores.cpuModel : '') || cpuInfo.model || 'Host CPU',
-      memoryTotalMB: Number(isObj ? envOrCores.memoryTotalMB ?? cpuInfo.memoryTotalMB : 0) || 0,
-      memoryFreeMB: Number(isObj ? envOrCores.memoryFreeMB ?? cpuInfo.memoryFreeMB : 0) || 0,
+      cpuUsagePct: Number(isObj ? envOrCores.cpuUsagePct ?? cpuInfo.usagePct : 0) || 0,
+      perCorePct: Array.isArray(isObj ? envOrCores.perCorePct ?? cpuInfo.perCorePct : null)
+        ? (envOrCores.perCorePct || cpuInfo.perCorePct).map((x) => Number(x) || 0)
+        : [],
+      memoryTotalMB,
+      memoryFreeMB,
+      memoryUsedMB,
+      memoryPct: memoryTotalMB > 0 ? Math.round((memoryUsedMB / memoryTotalMB) * 1000) / 10 : 0,
       gpuAvailable,
       gpuCount,
       gpuName: gpuInfo.name || 'Browser WebGL/WebGPU',
       gpuCores: Number(gpuInfo.gpuCores) || 0,
-      vramTotalMB: Number(gpuInfo.vramTotalMB) || 0,
-      vramFreeMB: Number(gpuInfo.vramFreeMB) || 0,
+      gpuComputePct: Number(gpuInfo.computePct) || 0,
+      vramTotalMB,
+      vramUsedMB,
+      vramFreeMB,
+      vramPct: Number(gpuInfo.vramPct) || (vramTotalMB > 0 ? Math.round((vramUsedMB / vramTotalMB) * 1000) / 10 : 0),
+      gpus,
       storageFreeBytes: Number(storageInfo.freeBytes) || 0,
       storageTotalBytes: Number(storageInfo.totalBytes) || 0,
     };

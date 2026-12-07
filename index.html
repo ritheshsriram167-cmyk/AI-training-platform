@@ -124,6 +124,83 @@
                 </div>
               </div>
 
+              <!-- Offloading Option (Offloading ON vs Not Offloading) -->
+              <div class="offload-toggle-box" aria-label="Offloading Options">
+                <div class="compute-head">
+                  <span class="option-label">Offloading Mode</span>
+                  <span id="offload-mode-pill" class="compute-pill ok">We are Offloading</span>
+                </div>
+                <div class="offload-btn-group" role="group" aria-label="Choose offloading option">
+                  <button id="offload-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">
+                    Offloading ON
+                  </button>
+                  <button id="offload-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">
+                    Not Offloading
+                  </button>
+                </div>
+              </div>
+
+              <!-- Live Compute Power %, Graphics Core, Training/Upload Core, VRAM & RAM Bar Symbols -->
+              <div class="telemetry-bars-box" aria-label="Live Compute Power and Memory Bars">
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>System Compute Power</span>
+                    <code id="pwr-total-val">0%</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="pwr-total-bar" class="progress-fill progress-fill-blue" style="width: 2%"></div>
+                  </div>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>Core 1 · Graphics / Anim</span>
+                    <code id="pwr-gfx-val">0%</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="pwr-gfx-bar" class="progress-fill warn" style="width: 2%"></div>
+                  </div>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>Training Cores Power</span>
+                    <code id="pwr-train-val">0%</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="pwr-train-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>Training / Upload Offload</span>
+                    <code id="pwr-upload-val">0%</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="pwr-upload-bar" class="progress-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>VRAM Usage</span>
+                    <code id="mem-vram-val">0 / 0 MB (0%)</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="mem-vram-bar" class="progress-fill progress-fill-purple" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span>System RAM Usage</span>
+                    <code id="mem-ram-val">0 / 0 GB (0%)</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="mem-ram-bar" class="progress-fill warn" style="width: 0%"></div>
+                  </div>
+                </div>
+
+                <!-- Dynamic Per-GPU Compute Power & VRAM Bars (GPU 1, GPU 2, ...) -->
+                <div id="per-gpu-bars-list" class="per-gpu-bars-list" aria-label="Per-GPU Compute Power"></div>
+              </div>
+
               <div class="alloc-bar-wrap" title="CPU Core Allocation Split">
                 <div class="alloc-bar-track">
                   <div id="alloc-bar-train" class="alloc-seg alloc-seg-train" style="width: 50%"></div>
@@ -162,46 +239,68 @@
             </div>
           </section>
 
-          <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard -->
-          <section id="drive-storage-dashboard" class="compute-box env-scanner-panel" aria-label="Google Drive Storage and Ping Dashboard">
-            <div class="compute-head">
-              <span class="option-label">Google Drive Storage</span>
+          <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard (Collapsible) -->
+          <section id="drive-storage-dashboard" class="compute-box env-scanner-panel specs-accordion" aria-label="Google Drive Storage and Ping Dashboard">
+            <div class="compute-head specs-accordion-head">
+              <button
+                id="toggle-drive-dash-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="drive-dash-body"
+              >
+                <span id="drive-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="option-label">Google Drive Storage</span>
+              </button>
               <div class="env-head-actions">
                 <code id="drive-ping-badge" class="compute-pill">Local Mode</code>
                 <button id="drive-ping-btn" type="button" class="clear-btn env-rescan-btn" title="Send ping check to verify Google Drive is responding">Ping</button>
               </div>
             </div>
-            <div class="storage-summary-rows">
-              <div class="storage-row">
-                <span>Available Free Storage</span>
-                <code id="env-drive-quota-val">Not connected</code>
-              </div>
-              <div class="storage-row">
-                <span>Used / Total Quota</span>
-                <code id="drive-used-total-val">-</code>
-              </div>
-              <div class="cap-row">
-                <div class="cap-label-line">
-                  <span id="drive-sync-policy-label">Runs locally · Drive updates every 10:00</span>
-                  <code id="drive-pending-val">0 queued</code>
+            <div id="drive-dash-body" class="specs-dashboard-body">
+              <div class="storage-summary-rows">
+                <div class="storage-row">
+                  <span>Available Free Storage</span>
+                  <code id="env-drive-quota-val">Not connected</code>
                 </div>
-                <div class="progress-track">
-                  <div id="drive-quota-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+                <div class="storage-row">
+                  <span>Used / Total Quota</span>
+                  <code id="drive-used-total-val">-</code>
+                </div>
+                <div class="cap-row">
+                  <div class="cap-label-line">
+                    <span id="drive-sync-policy-label">Runs locally · Drive updates every 10:00</span>
+                    <code id="drive-pending-val">0 queued</code>
+                  </div>
+                  <div class="progress-track">
+                    <div id="drive-quota-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div class="env-head-actions">
-              <span id="drive-ping-detail" class="muted-note">Connect Client ID or run locally</span>
-              <button id="drive-dashboard-sync-btn" type="button" class="clear-btn env-rescan-btn" title="Flush local workspace updates to Google Drive now">Update Drive</button>
+              <div class="env-head-actions">
+                <span id="drive-ping-detail" class="muted-note">Connect Client ID &amp; Secret or run locally</span>
+                <button id="drive-dashboard-sync-btn" type="button" class="clear-btn env-rescan-btn" title="Flush local workspace updates to Google Drive now">Update Drive</button>
+              </div>
             </div>
           </section>
 
-          <!-- Model Size, Cost & Bit Precision Panel (Neural Network Projects Only) -->
-          <section id="project-size-panel" class="project-size-panel nn-only" aria-label="Model Size and Storage">
-            <div class="size-panel-head">
-              <span class="section-label">Model Size &amp; Storage</span>
+          <!-- Model Size, Cost & Bit Precision Panel (Neural Network Projects Only, Collapsible) -->
+          <section id="project-size-panel" class="project-size-panel nn-only specs-accordion" aria-label="Model Size and Storage">
+            <div class="size-panel-head specs-accordion-head">
+              <button
+                id="toggle-model-size-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="model-size-body"
+              >
+                <span id="model-size-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="section-label">Model Size &amp; Storage</span>
+              </button>
               <span id="size-cost-badge" class="cost-badge" hidden></span>
             </div>
+
+            <div id="model-size-body" class="specs-dashboard-body">
 
             <div class="size-metrics-grid">
               <div class="size-stat">
@@ -305,14 +404,26 @@
                 Weights &amp; accuracy segment tuner ready
               </div>
             </div>
+            </div>
           </section>
 
-          <!-- Token-Based Chatbot Dashboard (No Neural Network UI) -->
-          <section id="chatbot-dashboard-panel" class="project-size-panel chatbot-only" aria-label="Token Chatbot Dashboard">
-            <div class="size-panel-head">
-              <span class="section-label">Token Engine Stats</span>
+          <!-- Token-Based Chatbot Dashboard (No Neural Network UI, Collapsible) -->
+          <section id="chatbot-dashboard-panel" class="project-size-panel chatbot-only specs-accordion" aria-label="Token Chatbot Dashboard">
+            <div class="size-panel-head specs-accordion-head">
+              <button
+                id="toggle-cb-dash-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="cb-dash-body"
+              >
+                <span id="cb-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="section-label">Token Engine Stats</span>
+              </button>
               <span id="cb-acc-badge" class="segment-badge good">0% Acc</span>
             </div>
+
+            <div id="cb-dash-body" class="specs-dashboard-body">
 
             <div class="size-metrics-grid">
               <div class="size-stat">
@@ -370,29 +481,71 @@
               </div>
             </div>
             <div id="cb-live-status" class="muted-note">Ready for raw text segmentation</div>
+            </div>
           </section>
         </div>
       </aside>
 
       <!-- Center 2D Neural Network / Token Chatbot Display -->
       <section id="network-stage" aria-label="Simulation Display">
-        <!-- Live Model Stats, Parameters (MB), Unlimited Cap & Context Window Strip (Top of Model) -->
+        <!-- Openable / Closable Live Model, Compute Power, VRAM/RAM & Context Stats Bar (Top of Model) -->
         <div id="model-top-stats-bar" class="model-top-stats-bar" aria-label="Active Model Stats and Context Window">
-          <div class="top-stat-pill">
-            <span class="top-stat-k">Params</span>
-            <strong id="stage-stat-params">26 (0.0001 MB)</strong>
+          <div class="top-stats-bar-head">
+            <button
+              id="toggle-top-stats-btn"
+              type="button"
+              class="specs-toggle-trigger top-stats-toggle"
+              aria-expanded="true"
+              aria-controls="top-stats-body"
+              title="Open or close top live stats bar"
+            >
+              <span id="top-stats-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+              <span class="option-label">Live Stats &amp; Context Window Bar</span>
+            </button>
+            <div class="env-head-actions">
+              <span id="top-bar-offload-badge" class="compute-pill ok">Offloading ON</span>
+              <code id="top-stats-summary-pill" class="compute-pill">0% Power · Unlimited MB</code>
+            </div>
           </div>
-          <div class="top-stat-pill">
-            <span class="top-stat-k">Model Limit</span>
-            <strong id="stage-stat-limit" class="stat-unlimited">Unlimited MB</strong>
-          </div>
-          <div class="top-stat-pill">
-            <span class="top-stat-k">Context Window</span>
-            <strong id="stage-stat-context">3 In → 2 Out · 0 Tokens</strong>
-          </div>
-          <div class="top-stat-pill">
-            <span class="top-stat-k">Model State</span>
-            <strong id="stage-stat-status">Ready · Untrained</strong>
+
+          <div id="top-stats-body" class="top-stats-body">
+            <div class="top-stats-row">
+              <div class="top-stat-pill">
+                <span class="top-stat-k">Params</span>
+                <strong id="stage-stat-params">26 (0.00005 MB)</strong>
+              </div>
+              <div class="top-stat-pill">
+                <span class="top-stat-k">Model Limit</span>
+                <strong id="stage-stat-limit" class="stat-unlimited">Unlimited MB</strong>
+              </div>
+              <div class="top-stat-pill">
+                <span class="top-stat-k">Context Window</span>
+                <strong id="stage-stat-context">3 In → 2 Out · 0 Tokens</strong>
+              </div>
+              <div class="top-stat-pill">
+                <span class="top-stat-k">State</span>
+                <strong id="stage-stat-status">Ready · Untrained</strong>
+              </div>
+            </div>
+
+            <div class="top-stats-bars-grid" aria-label="Compact Power and Memory Meters">
+              <div class="mini-bar-item">
+                <div class="mini-bar-head"><span>Power</span><code id="top-bar-compute-pct">0%</code></div>
+                <div class="progress-track"><div id="top-bar-compute-fill" class="progress-fill progress-fill-blue" style="width: 2%"></div></div>
+              </div>
+              <div class="mini-bar-item">
+                <div class="mini-bar-head"><span>Graphics (C1)</span><code id="top-bar-gfx-pct">0%</code></div>
+                <div class="progress-track"><div id="top-bar-gfx-fill" class="progress-fill warn" style="width: 2%"></div></div>
+              </div>
+              <div class="mini-bar-item">
+                <div class="mini-bar-head"><span>VRAM</span><code id="top-bar-vram-pct">0%</code></div>
+                <div class="progress-track"><div id="top-bar-vram-fill" class="progress-fill progress-fill-purple" style="width: 0%"></div></div>
+              </div>
+              <div class="mini-bar-item">
+                <div class="mini-bar-head"><span>RAM</span><code id="top-bar-ram-pct">0%</code></div>
+                <div class="progress-track"><div id="top-bar-ram-fill" class="progress-fill" style="width: 0%"></div></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -429,36 +582,58 @@
             <button id="new-model-btn" type="button" class="chatgpt-secondary-btn nn-only">New Model</button>
           </div>
 
-          <!-- Context Window, Parameter MB & Trained Status Summary (Right Sidebar Top Below Model Header) -->
-          <div id="right-model-stats-card" class="right-model-stats-card" aria-label="Trained Model Context Window and Parameter Stats">
-            <div class="compute-head">
-              <span class="option-label">Model Context &amp; Stats</span>
+          <!-- Context Window, Parameter MB & Trained Status Summary (Right Sidebar Top Below Model Header, Collapsible) -->
+          <div id="right-model-stats-card" class="right-model-stats-card specs-accordion" aria-label="Trained Model Context Window and Parameter Stats">
+            <div class="compute-head specs-accordion-head">
+              <button
+                id="toggle-right-stats-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="right-stats-body"
+              >
+                <span id="right-stats-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="option-label">Model Context &amp; Stats</span>
+              </button>
               <span id="right-model-limit-badge" class="compute-pill ok">Unlimited MB</span>
             </div>
-            <div class="storage-summary-rows">
-              <div class="storage-row">
-                <span>Context Window</span>
-                <code id="right-stat-context">-</code>
-              </div>
-              <div class="storage-row">
-                <span>Parameters (MB)</span>
-                <code id="right-stat-params">0 params · 0.00 MB</code>
-              </div>
-              <div class="storage-row">
-                <span>Trained Samples / Status</span>
-                <code id="right-stat-trained">0 pairs · Untrained</code>
+            <div id="right-stats-body" class="specs-dashboard-body">
+              <div class="storage-summary-rows">
+                <div class="storage-row">
+                  <span>Context Window</span>
+                  <code id="right-stat-context">-</code>
+                </div>
+                <div class="storage-row">
+                  <span>Parameters (MB)</span>
+                  <code id="right-stat-params">0 params · 0.00 MB</code>
+                </div>
+                <div class="storage-row">
+                  <span>Trained Samples / Status</span>
+                  <code id="right-stat-trained">0 pairs · Untrained</code>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Uploaded Files Library (Stored in Personal Google Drive) -->
-          <div id="saved-files-section" class="sidebar-section">
-            <div class="saved-files-head">
-              <span id="saved-files-title" class="section-label">Drive Uploaded Files</span>
+          <!-- Uploaded Files Library (Stored in Personal Google Drive, Collapsible) -->
+          <div id="saved-files-section" class="sidebar-section specs-accordion">
+            <div class="saved-files-head specs-accordion-head">
+              <button
+                id="toggle-saved-files-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="saved-files-body"
+              >
+                <span id="saved-files-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span id="saved-files-title" class="section-label">Drive Uploaded Files</span>
+              </button>
               <span id="saved-files-count" class="saved-files-count">0</span>
             </div>
-            <div id="saved-files-list" class="saved-files-list">
-              <div class="muted-note">No Drive datasets yet — upload below to store</div>
+            <div id="saved-files-body" class="specs-dashboard-body">
+              <div id="saved-files-list" class="saved-files-list">
+                <div class="muted-note">No Drive datasets yet — upload below to store</div>
+              </div>
             </div>
           </div>
 
@@ -588,12 +763,22 @@
             </button>
           </div>
 
-          <!-- Testing Area (Validation Results + Interactive Prediction Output) -->
-          <section id="testing-area" class="testing-area nn-only" aria-label="Testing Area">
-            <div class="testing-area-header">
-              <span class="section-label">Testing Area</span>
+          <!-- Testing Area (Validation Results + Interactive Prediction Output, Collapsible) -->
+          <section id="testing-area" class="testing-area nn-only specs-accordion" aria-label="Testing Area">
+            <div class="testing-area-header specs-accordion-head">
+              <button
+                id="toggle-testing-area-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="testing-area-body"
+              >
+                <span id="testing-area-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="section-label">Testing Area</span>
+              </button>
               <span id="validation-score-badge" class="status-badge" hidden></span>
             </div>
+            <div id="testing-area-body" class="specs-dashboard-body">
 
             <div id="validation-results-box" class="validation-results-box" hidden>
               <div id="validation-summary-note" class="muted-note"></div>
@@ -627,6 +812,7 @@
               </div>
               <canvas id="sidebar-output-chart" width="262" height="148" class="sidebar-chart-canvas"></canvas>
               <div id="chart-footer-legend" class="chart-footer-legend"></div>
+            </div>
             </div>
           </section>
 
