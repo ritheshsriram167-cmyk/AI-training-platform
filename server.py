@@ -53,14 +53,18 @@ def detect_environment_name():
     return f"Local {platform.system()} ({platform.machine()})"
 
 
-def detect_system_memory_mb():
+def detect_system_memory_info():
+    total_mb = 0
+    free_mb = 0
     try:
         if sys.platform.startswith("linux") and os.path.exists("/proc/meminfo"):
             with open("/proc/meminfo", "r", encoding="utf-8") as f:
                 for line in f:
                     if line.startswith("MemTotal:"):
-                        kb = int(line.split()[1])
-                        return round(kb / 1024)
+                        total_mb = round(int(line.split()[1]) / 1024)
+                    elif line.startswith("MemAvailable:"):
+                        free_mb = round(int(line.split()[1]) / 1024)
+            return total_mb, free_mb
         if os.name == "nt":
             class MEMORYSTATUSEX(ctypes.Structure):
                 _fields_ = [
@@ -78,10 +82,16 @@ def detect_system_memory_mb():
             stat = MEMORYSTATUSEX()
             stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                return round(stat.ullTotalPhys / (1024 * 1024))
+                total_mb = round(stat.ullTotalPhys / (1024 * 1024))
+                free_mb = round(stat.ullAvailPhys / (1024 * 1024))
+                return total_mb, free_mb
     except Exception:
         pass
-    return 0
+    return total_mb, free_mb
+
+
+def detect_system_memory_mb():
+    return detect_system_memory_info()[0]
 
 
 def detect_cpu_model():
@@ -196,10 +206,13 @@ def scan_environment():
     except Exception:
         storage = {"path": target_path, "totalBytes": 0, "usedBytes": 0, "freeBytes": 0, "freeGB": 0, "totalGB": 0}
 
+    mem_total_mb, mem_free_mb = detect_system_memory_info()
     return {
         "ok": True,
         "source": "python-env-scanner",
         "environment": detect_environment_name(),
+        "modelSizeLimitMB": None,
+        "modelSizeUnlimited": True,
         "isCloud": bool(
             os.environ.get("KAGGLE_KERNEL_RUN_TYPE")
             or os.path.exists("/kaggle/working")
@@ -209,7 +222,8 @@ def scan_environment():
         "cpu": {
             "totalCores": total_cores,
             "model": detect_cpu_model(),
-            "memoryTotalMB": detect_system_memory_mb(),
+            "memoryTotalMB": mem_total_mb,
+            "memoryFreeMB": mem_free_mb,
         },
         "gpu": detect_gpu_info(),
         "storage": storage,

@@ -968,7 +968,10 @@
     const trainingCores = Math.max(1, totalCores - animationCores - offloadCores);
 
     const gpuInfo = isObj ? envOrCores.gpu || {} : {};
+    const cpuInfo = isObj ? envOrCores.cpu || {} : {};
     const storageInfo = isObj ? envOrCores.storage || {} : {};
+    const gpuAvailable = Boolean(gpuInfo.available);
+    const gpuCount = gpuAvailable ? Math.max(1, Number(gpuInfo.count) || 1) : 0;
     return {
       totalCores,
       animationCores,
@@ -976,7 +979,11 @@
       trainingCores,
       environment: isObj ? envOrCores.environment || 'Browser Runtime' : 'Browser Runtime',
       isCloud: Boolean(isObj && envOrCores.isCloud),
-      gpuAvailable: Boolean(gpuInfo.available),
+      cpuModel: (isObj ? envOrCores.cpuModel : '') || cpuInfo.model || 'Host CPU',
+      memoryTotalMB: Number(isObj ? envOrCores.memoryTotalMB ?? cpuInfo.memoryTotalMB : 0) || 0,
+      memoryFreeMB: Number(isObj ? envOrCores.memoryFreeMB ?? cpuInfo.memoryFreeMB : 0) || 0,
+      gpuAvailable,
+      gpuCount,
       gpuName: gpuInfo.name || 'Browser WebGL/WebGPU',
       gpuCores: Number(gpuInfo.gpuCores) || 0,
       vramTotalMB: Number(gpuInfo.vramTotalMB) || 0,
@@ -1086,7 +1093,18 @@
     return Math.round(avgBytesPerItem * rawPairs.length);
   }
 
-  const MAX_MODEL_BYTES = 20 * 1024 * 1024; // 20 MB maximum model size cap
+  const MAX_MODEL_BYTES = Number.POSITIVE_INFINITY; // Unlimited model size (20 MB limit removed)
+
+  function formatMegabytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b === 0) return '0.00 MB';
+    const mb = b / (1024 * 1024);
+    if (mb < 0.0001) return `${mb.toFixed(5)} MB`;
+    if (mb < 0.01) return `${mb.toFixed(4)} MB`;
+    if (mb < 1) return `${mb.toFixed(3)} MB`;
+    if (mb < 1024) return `${mb.toFixed(2)} MB`;
+    return `${(mb / 1024).toFixed(2)} GB (${mb.toFixed(1)} MB)`;
+  }
 
   function estimateArchitectureDownloadBytes(layerSizes, bits = 16, pairsBytes = 0) {
     const spec = getPrecisionSpec(bits);
@@ -1119,21 +1137,39 @@
       layerSizes[layerSizes.length - 1]
     );
     const baseMeta = { ...meta, trainedPairs: [] };
-    const activeExport = exportNetworkModel(network, { ...baseMeta, bits: activeSpec.bits });
-    const downloadBytes = utf8ByteLength(JSON.stringify(activeExport, null, 2)) + pairsBytes;
 
-    const perTier = [8, 16, 32, 64].map((b) => {
-      const s = getPrecisionSpec(b);
-      const exp = exportNetworkModel(network, { ...baseMeta, bits: b });
-      return {
-        bits: b,
-        decimals: s.decimals,
-        label: s.label,
-        rawBytes: totalParams * s.bytesPerParam,
-        downloadBytes: utf8ByteLength(JSON.stringify(exp, null, 2)) + pairsBytes,
-      };
-    });
+    // Use exact export string length for <=25k params; fast O(layers) estimator for multi-MB unlimited networks
+    let downloadBytes;
+    let perTier;
+    if (totalParams <= 25000) {
+      const activeExport = exportNetworkModel(network, { ...baseMeta, bits: activeSpec.bits });
+      downloadBytes = utf8ByteLength(JSON.stringify(activeExport, null, 2)) + pairsBytes;
+      perTier = [8, 16, 32, 64].map((b) => {
+        const s = getPrecisionSpec(b);
+        const exp = exportNetworkModel(network, { ...baseMeta, bits: b });
+        return {
+          bits: b,
+          decimals: s.decimals,
+          label: s.label,
+          rawBytes: totalParams * s.bytesPerParam,
+          downloadBytes: utf8ByteLength(JSON.stringify(exp, null, 2)) + pairsBytes,
+        };
+      });
+    } else {
+      downloadBytes = estimateArchitectureDownloadBytes(layerSizes, activeSpec.bits, pairsBytes);
+      perTier = [8, 16, 32, 64].map((b) => {
+        const s = getPrecisionSpec(b);
+        return {
+          bits: b,
+          decimals: s.decimals,
+          label: s.label,
+          rawBytes: totalParams * s.bytesPerParam,
+          downloadBytes: estimateArchitectureDownloadBytes(layerSizes, b, pairsBytes),
+        };
+      });
+    }
 
+    const downloadMB = downloadBytes / (1024 * 1024);
     return {
       neurons,
       biases,
@@ -1142,10 +1178,13 @@
       bits: activeSpec.bits,
       decimals: activeSpec.decimals,
       rawBytes,
+      rawMB: rawBytes / (1024 * 1024),
       downloadBytes,
+      downloadMB,
       maxBytes: MAX_MODEL_BYTES,
-      exceedsLimit: downloadBytes > MAX_MODEL_BYTES,
-      usagePercent: Math.min(100, (downloadBytes / MAX_MODEL_BYTES) * 100),
+      isUnlimited: true,
+      exceedsLimit: false,
+      usagePercent: downloadBytes === 0 ? 0 : Math.min(100, Math.log10(1 + downloadMB) * 38),
       perTier,
     };
   }
@@ -1500,14 +1539,7 @@
       reason = `Segment balanced (${acc}% acc, |W| ${meanAbsW.toFixed(2)}) — running epoch refinement`;
     }
 
-    let candidate = [inCount, ...nextHidden, outCount];
-    while (
-      estimateArchitectureDownloadBytes(candidate, precisionBits, samplePairCount) > MAX_MODEL_BYTES &&
-      nextHidden.some((h) => h > 2)
-    ) {
-      nextHidden = nextHidden.map((h) => Math.max(2, Math.floor(h * 0.8)));
-      candidate = [inCount, ...nextHidden, outCount];
-    }
+    const candidate = [inCount, ...nextHidden, outCount];
 
     const changed =
       candidate.length !== layerSizes.length ||
@@ -1544,6 +1576,7 @@
     quantizeValue,
     formatPrecisionDisplay,
     formatByteSize,
+    formatMegabytes,
     MAX_MODEL_BYTES,
     estimateArchitectureDownloadBytes,
     computeNetworkStorageStats,

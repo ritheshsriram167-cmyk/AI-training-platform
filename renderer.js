@@ -222,9 +222,10 @@
       const layerNodes = nodes[l];
       for (let i = 0; i < layerNodes.length; i++) {
         const node = layerNodes[i];
+        const actualIdx = node.actualIndex !== undefined ? node.actualIndex : i;
         const nx = snapCoord(node.x);
         const ny = snapCoord(node.y);
-        const isHovered = hoverNode && hoverNode.layer === l && hoverNode.index === i;
+        const isHovered = hoverNode && hoverNode.layer === l && hoverNode.index === actualIdx;
         const isPulsed = activeLayerPulse && activeLayerPulse.layer === l;
 
         ctx.save();
@@ -246,7 +247,7 @@
         ctx.restore();
 
         if (showWeightsBias && l > 0 && radius >= 8 && biases && biases[l - 1]) {
-          const b = biases[l - 1][i] ?? 0;
+          const b = biases[l - 1][actualIdx] ?? 0;
           const biasText = `b:${formatWeightText(b, precisionBits)}`;
           const biasFontSize = precisionBits >= 64 ? 8.5 : radius < 13 ? 9 : 10.5;
           ctx.save();
@@ -257,6 +258,20 @@
           ctx.fillText(biasText, nx, Math.round(ny + radius + (radius < 13 ? 3 : 5)));
           ctx.restore();
         }
+      }
+      if (layerNodes.length > 0 && layerNodes[0].layerTotalCount > layerNodes.length) {
+        const lastNode = layerNodes[layerNodes.length - 1];
+        ctx.save();
+        ctx.font = '600 10px "JetBrains Mono", Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#aeaeb2';
+        ctx.fillText(
+          `${layerNodes[0].layerTotalCount} nodes (${layerNodes.length} shown)`,
+          Math.round(lastNode.x),
+          Math.round(lastNode.y + radius + 18)
+        );
+        ctx.restore();
       }
     }
   }

@@ -316,6 +316,48 @@
       ? { name: filename, mimeType: 'application/json' }
       : { name: filename, parents: [parentId], mimeType: 'application/json' };
 
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+
+    // Use Drive Resumable Upload for >4 MB models/corpora so Unlimited MB saves never hit 5 MB multipart limit
+    if (jsonBody.length > 4 * 1024 * 1024 && !customTransport) {
+      const initUrl = existingId
+        ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=resumable&fields=id,name,modifiedTime`
+        : `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,modifiedTime`;
+      const initRes = await fetchFn(initUrl, {
+        method: existingId ? 'PATCH' : 'POST',
+        headers: {
+          ...validateAuthHeader(),
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify(metadata),
+      });
+      if (initRes.status === 401) {
+        resetMemoryState();
+        throw new Error('Google session expired');
+      }
+      if (!initRes.ok) {
+        const txt = await initRes.text().catch(() => '');
+        throw new Error(`Drive resumable init failed (${initRes.status}): ${txt.slice(0, 180)}`);
+      }
+      const uploadUri = initRes.headers?.get?.('Location');
+      if (!uploadUri) throw new Error('Drive resumable upload missing Location URI');
+
+      const putRes = await fetchFn(uploadUri, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: jsonBody,
+      });
+      if (!putRes.ok) {
+        const txt = await putRes.text().catch(() => '');
+        throw new Error(`Drive resumable PUT failed (${putRes.status}): ${txt.slice(0, 180)}`);
+      }
+      const saved = await putRes.json();
+      if (saved?.id) indexMap.set(filename, saved.id);
+      return saved;
+    }
+
     const boundary = `nn_drive_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const multipartBody =
       `--${boundary}\r\n` +
@@ -329,9 +371,6 @@
     const url = existingId
       ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,name,modifiedTime`
       : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,modifiedTime`;
-
-    const fetchFn = getFetchFn();
-    if (!fetchFn) throw new Error('Fetch API unavailable');
 
     const res = await fetchFn(url, {
       method: existingId ? 'PATCH' : 'POST',

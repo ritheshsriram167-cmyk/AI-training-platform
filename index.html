@@ -18,19 +18,19 @@
 
         <label class="field-chip nn-only">
           <span class="chip-label"><span class="ring-dot ring-red"></span>Input Neurons</span>
-          <input id="input-neurons-count" type="number" min="1" max="64" value="3" />
+          <input id="input-neurons-count" type="number" min="1" max="1024" value="3" />
         </label>
 
         <label class="field-chip nn-only">
           <span class="chip-label"><span class="ring-dot ring-yellow"></span>Hidden Layers</span>
-          <input id="hidden-layers-count" type="number" min="0" max="8" value="1" />
+          <input id="hidden-layers-count" type="number" min="0" max="16" value="1" />
         </label>
 
         <div id="hidden-layers-inputs" class="hidden-layers-group nn-only" aria-label="Neurons per hidden layer"></div>
 
         <label class="field-chip nn-only">
           <span class="chip-label"><span class="ring-dot ring-blue"></span>Output Neurons</span>
-          <input id="output-neurons-count" type="number" min="1" max="64" value="2" />
+          <input id="output-neurons-count" type="number" min="1" max="1024" value="2" />
         </label>
 
         <div id="chatbot-top-status" class="chatbot-top-pill chatbot-only">
@@ -81,30 +81,86 @@
           <div class="section-label">Projects</div>
           <div id="projects-list" class="projects-list" aria-label="Project list"></div>
 
-          <!-- Cloud / Kaggle Environment Scanner & 3-Way Core Allocation (Shared Across All Modes) -->
-          <section id="env-scanner-panel" class="compute-box env-scanner-panel" aria-label="Cloud and Hardware Environment Scanner">
-            <div class="compute-head">
-              <span class="option-label">Cloud &amp; Hardware Scan</span>
+          <!-- Collapsible System Specs & Resource Allocation Dashboard (Opens/Closes inside sidebar only) -->
+          <section id="env-scanner-panel" class="compute-box env-scanner-panel specs-accordion" aria-label="System Specs and Resource Allocation Dashboard">
+            <div class="compute-head specs-accordion-head">
+              <button
+                id="toggle-specs-btn"
+                type="button"
+                class="specs-toggle-trigger"
+                aria-expanded="true"
+                aria-controls="specs-dashboard-body"
+                title="Open or close System Specs inside sidebar"
+              >
+                <span id="specs-toggle-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                <span class="option-label">System Specs</span>
+              </button>
               <div class="env-head-actions">
                 <code id="env-platform-badge" class="compute-pill">Scanning...</code>
-                <button id="rescan-env-btn" type="button" class="clear-btn env-rescan-btn" title="Rescan CPU, GPU, VRAM and Disk Storage">Scan</button>
+                <button id="rescan-env-btn" type="button" class="clear-btn env-rescan-btn" title="Rescan GPUs, CPUs, VRAM and Disk Storage">Scan</button>
               </div>
             </div>
-            <div class="storage-summary-rows">
-              <div class="storage-row">
-                <span>CPU (Anim / Offload / Train)</span>
-                <code id="env-cpu-split-val">-</code>
+
+            <div id="specs-dashboard-body" class="specs-dashboard-body">
+              <div class="specs-hw-grid">
+                <div class="spec-hw-card">
+                  <span class="spec-hw-label">GPUs</span>
+                  <strong id="spec-gpu-count-val">0 GPUs</strong>
+                  <span id="spec-gpu-name-sub" class="spec-hw-sub">Detecting...</span>
+                </div>
+                <div class="spec-hw-card">
+                  <span class="spec-hw-label">VRAM</span>
+                  <strong id="spec-vram-val">Shared</strong>
+                  <span id="spec-vram-sub" class="spec-hw-sub">- free</span>
+                </div>
+                <div class="spec-hw-card">
+                  <span class="spec-hw-label">CPUs &amp; Cores</span>
+                  <strong id="spec-cpu-cores-val">- Cores</strong>
+                  <span id="spec-cpu-model-sub" class="spec-hw-sub">Detecting CPU...</span>
+                </div>
+                <div class="spec-hw-card">
+                  <span class="spec-hw-label">RAM &amp; Disk</span>
+                  <strong id="spec-ram-val">- RAM</strong>
+                  <span id="spec-disk-sub" class="spec-hw-sub">- free</span>
+                </div>
               </div>
-              <div class="storage-row">
-                <span>GPU &amp; VRAM</span>
-                <code id="env-gpu-vram-val">Scanning...</code>
+
+              <div class="alloc-bar-wrap" title="CPU Core Allocation Split">
+                <div class="alloc-bar-track">
+                  <div id="alloc-bar-train" class="alloc-seg alloc-seg-train" style="width: 50%"></div>
+                  <div id="alloc-bar-anim" class="alloc-seg alloc-seg-anim" style="width: 25%"></div>
+                  <div id="alloc-bar-offload" class="alloc-seg alloc-seg-offload" style="width: 25%"></div>
+                </div>
               </div>
-              <div class="storage-row">
-                <span>Cloud / System Storage Free</span>
-                <code id="env-storage-free-val">-</code>
+
+              <div class="storage-summary-rows">
+                <div class="storage-row">
+                  <span>Training Allocated</span>
+                  <code id="alloc-train-val">-</code>
+                </div>
+                <div class="storage-row">
+                  <span>Animation Allocated</span>
+                  <code id="alloc-anim-val">-</code>
+                </div>
+                <div class="storage-row">
+                  <span>Drive / Offload I/O</span>
+                  <code id="alloc-offload-val">-</code>
+                </div>
+                <div class="storage-row">
+                  <span>GPU &amp; VRAM Pool</span>
+                  <code id="env-gpu-vram-val">Scanning...</code>
+                </div>
+                <div class="storage-row">
+                  <span>CPU Split (A / O / T)</span>
+                  <code id="env-cpu-split-val">-</code>
+                </div>
+                <div class="storage-row">
+                  <span>Cloud / Disk Free</span>
+                  <code id="env-storage-free-val">-</code>
+                </div>
               </div>
+              <div id="offload-status-note" class="muted-note">2 Anim cores · Offload sync · Dynamic training workers</div>
             </div>
-            <div id="offload-status-note" class="muted-note">2 Anim cores · Offload sync · Dynamic training workers</div>
           </section>
 
           <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard -->
@@ -177,17 +233,25 @@
 
             <div class="storage-summary-rows">
               <div class="storage-row">
-                <span>Raw Parameters</span>
-                <code id="size-raw-val">0 B</code>
+                <span>Total Parameters</span>
+                <code id="size-total-params-val">0 params</code>
               </div>
               <div class="storage-row">
-                <span>Download File Size</span>
-                <code id="size-download-val">0 B</code>
+                <span>Parameters Size (MB)</span>
+                <code id="size-raw-val">0.00 MB</code>
+              </div>
+              <div class="storage-row">
+                <span>Download File Size (MB)</span>
+                <code id="size-download-val">0.00 MB</code>
+              </div>
+              <div class="storage-row">
+                <span>Context Window</span>
+                <code id="nn-context-window-val">3 In → 2 Out · 0 Tokens</code>
               </div>
               <div class="cap-row">
                 <div class="cap-label-line">
-                  <span>Max Model Limit (20 MB)</span>
-                  <code id="size-cap-text">0 B / 20.00 MB</code>
+                  <span>Model Limit (Unlimited MB)</span>
+                  <code id="size-cap-text">0.00 MB / Unlimited MB</code>
                 </div>
                 <div class="progress-track">
                   <div id="size-cap-bar" class="progress-fill" style="width: 0%"></div>
@@ -283,10 +347,14 @@
                 <span>Checks (Hit / Total)</span>
                 <code id="cb-checks-val">0 / 0</code>
               </div>
+              <div class="storage-row">
+                <span>Parameters Memory (MB)</span>
+                <code id="cb-params-mb-val">0.00 MB</code>
+              </div>
               <div class="cap-row">
                 <div class="cap-label-line">
-                  <span>Chatbot Cap (20 MB)</span>
-                  <code id="cb-cap-text">0 B / 20.00 MB</code>
+                  <span>Chatbot Limit (Unlimited MB)</span>
+                  <code id="cb-cap-text">0.00 MB / Unlimited MB</code>
                 </div>
                 <div class="progress-track">
                   <div id="cb-cap-bar" class="progress-fill" style="width: 0%"></div>
@@ -309,7 +377,29 @@
 
       <!-- Center 2D Neural Network / Token Chatbot Display -->
       <section id="network-stage" aria-label="Simulation Display">
-        <canvas id="nn-canvas" class="nn-only"></canvas>
+        <!-- Live Model Stats, Parameters (MB), Unlimited Cap & Context Window Strip (Top of Model) -->
+        <div id="model-top-stats-bar" class="model-top-stats-bar" aria-label="Active Model Stats and Context Window">
+          <div class="top-stat-pill">
+            <span class="top-stat-k">Params</span>
+            <strong id="stage-stat-params">26 (0.0001 MB)</strong>
+          </div>
+          <div class="top-stat-pill">
+            <span class="top-stat-k">Model Limit</span>
+            <strong id="stage-stat-limit" class="stat-unlimited">Unlimited MB</strong>
+          </div>
+          <div class="top-stat-pill">
+            <span class="top-stat-k">Context Window</span>
+            <strong id="stage-stat-context">3 In → 2 Out · 0 Tokens</strong>
+          </div>
+          <div class="top-stat-pill">
+            <span class="top-stat-k">Model State</span>
+            <strong id="stage-stat-status">Ready · Untrained</strong>
+          </div>
+        </div>
+
+        <div id="nn-canvas-wrap" class="nn-canvas-wrap nn-only">
+          <canvas id="nn-canvas" class="nn-only"></canvas>
+        </div>
 
         <!-- Dedicated Token-Based Chatbot Main Black Screen Stage (Word Animations + Me & Background Chat) -->
         <div id="chatbot-stage" class="chatbot-stage chatbot-only" aria-label="Token Prediction and Penalty Animation">
@@ -338,6 +428,28 @@
           <div class="sidebar-top-row">
             <span id="active-project-badge" class="active-proj-tag">Text / Q&amp;A</span>
             <button id="new-model-btn" type="button" class="chatgpt-secondary-btn nn-only">New Model</button>
+          </div>
+
+          <!-- Context Window, Parameter MB & Trained Status Summary (Right Sidebar Top Below Model Header) -->
+          <div id="right-model-stats-card" class="right-model-stats-card" aria-label="Trained Model Context Window and Parameter Stats">
+            <div class="compute-head">
+              <span class="option-label">Model Context &amp; Stats</span>
+              <span id="right-model-limit-badge" class="compute-pill ok">Unlimited MB</span>
+            </div>
+            <div class="storage-summary-rows">
+              <div class="storage-row">
+                <span>Context Window</span>
+                <code id="right-stat-context">-</code>
+              </div>
+              <div class="storage-row">
+                <span>Parameters (MB)</span>
+                <code id="right-stat-params">0 params · 0.00 MB</code>
+              </div>
+              <div class="storage-row">
+                <span>Trained Samples / Status</span>
+                <code id="right-stat-trained">0 pairs · Untrained</code>
+              </div>
+            </div>
           </div>
 
           <!-- Uploaded Files Library (Stored in Personal Google Drive) -->

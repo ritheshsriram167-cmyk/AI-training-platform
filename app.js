@@ -13,6 +13,7 @@
     deduplicateVocab,
     formatPrecisionDisplay,
     formatByteSize,
+    formatMegabytes,
     MAX_MODEL_BYTES,
     estimateArchitectureDownloadBytes,
     computeNetworkStorageStats,
@@ -67,6 +68,7 @@
   const state = {
     leftSidebarOpen: true,
     sidebarOpen: true,
+    specsPanelOpen: true,
     showWeightsBias: false,
     projects: [],
     savedFiles: [],
@@ -125,7 +127,7 @@
   const projectsListEl = document.getElementById('projects-list');
   const activeProjectBadgeEl = document.getElementById('active-project-badge');
 
-  // Left Project Sidebar Size, 20 MB Cap, Bit Precision & CPU Compute Dashboard DOM
+  // Left Project Sidebar Size (Unlimited MB), Bit Precision & CPU Compute Dashboard DOM
   const projectSizePanel = document.getElementById('project-size-panel');
   const sizeCostBadge = document.getElementById('size-cost-badge');
   const sizeNeuronsVal = document.getElementById('size-neurons-val');
@@ -133,11 +135,21 @@
   const sizeWeightsVal = document.getElementById('size-weights-val');
   const sizeCostNote = document.getElementById('size-cost-note');
   const precisionBitsSelect = document.getElementById('precision-bits-select');
+  const sizeTotalParamsVal = document.getElementById('size-total-params-val');
   const sizeRawVal = document.getElementById('size-raw-val');
   const sizeDownloadVal = document.getElementById('size-download-val');
+  const nnContextWindowVal = document.getElementById('nn-context-window-val');
   const sizeCapText = document.getElementById('size-cap-text');
   const sizeCapBar = document.getElementById('size-cap-bar');
   const sizeLimitAlert = document.getElementById('size-limit-alert');
+  const stageStatParams = document.getElementById('stage-stat-params');
+  const stageStatLimit = document.getElementById('stage-stat-limit');
+  const stageStatContext = document.getElementById('stage-stat-context');
+  const stageStatStatus = document.getElementById('stage-stat-status');
+  const rightModelLimitBadge = document.getElementById('right-model-limit-badge');
+  const rightStatContext = document.getElementById('right-stat-context');
+  const rightStatParams = document.getElementById('right-stat-params');
+  const rightStatTrained = document.getElementById('right-stat-trained');
   const precisionTiersList = document.getElementById('precision-tiers-list');
   const computeTotalBadge = document.getElementById('compute-total-badge');
   const computeAnimCoresEl = document.getElementById('compute-anim-cores');
@@ -166,6 +178,23 @@
   const driveSyncTimerEl = document.getElementById('drive-sync-timer');
   const driveSyncNowBtn = document.getElementById('drive-sync-now-btn');
   const driveSignoutBtn = document.getElementById('drive-signout-btn');
+  const toggleSpecsBtn = document.getElementById('toggle-specs-btn');
+  const specsToggleChevron = document.getElementById('specs-toggle-chevron');
+  const specsDashboardBody = document.getElementById('specs-dashboard-body');
+  const specGpuCountVal = document.getElementById('spec-gpu-count-val');
+  const specGpuNameSub = document.getElementById('spec-gpu-name-sub');
+  const specVramVal = document.getElementById('spec-vram-val');
+  const specVramSub = document.getElementById('spec-vram-sub');
+  const specCpuCoresVal = document.getElementById('spec-cpu-cores-val');
+  const specCpuModelSub = document.getElementById('spec-cpu-model-sub');
+  const specRamVal = document.getElementById('spec-ram-val');
+  const specDiskSub = document.getElementById('spec-disk-sub');
+  const allocBarTrain = document.getElementById('alloc-bar-train');
+  const allocBarAnim = document.getElementById('alloc-bar-anim');
+  const allocBarOffload = document.getElementById('alloc-bar-offload');
+  const allocTrainVal = document.getElementById('alloc-train-val');
+  const allocAnimVal = document.getElementById('alloc-anim-val');
+  const allocOffloadVal = document.getElementById('alloc-offload-val');
   const envPlatformBadge = document.getElementById('env-platform-badge');
   const rescanEnvBtn = document.getElementById('rescan-env-btn');
   const envCpuSplitVal = document.getElementById('env-cpu-split-val');
@@ -249,6 +278,7 @@
   const cbTransitionsVal = document.getElementById('cb-transitions-val');
   const cbContextWindowVal = document.getElementById('cb-context-window-val');
   const cbTotalTokensVal = document.getElementById('cb-total-tokens-val');
+  const cbParamsMbVal = document.getElementById('cb-params-mb-val');
   const cbTrainedSummaryBox = document.getElementById('cb-trained-summary-box');
   const cbSummaryWindowBadge = document.getElementById('cb-summary-window-badge');
   const cbTrainedSummaryMain = document.getElementById('cb-trained-summary-main');
@@ -1033,32 +1063,78 @@
 
   function renderEnvironmentScannerUI() {
     const a = computePool.allocation;
+    const tot = Math.max(1, a.totalCores || 4);
+    const pctTrain = Math.round((a.trainingCores / tot) * 100);
+    const pctAnim = Math.round((a.animationCores / tot) * 100);
+    const pctOffload = Math.max(0, 100 - pctTrain - pctAnim);
+
     const gpuLabel = a.gpuAvailable
-      ? `${a.gpuName}${a.vramTotalMB ? ` · ${(a.vramTotalMB / 1024).toFixed(1)} GB VRAM` : ''}${a.gpuCores ? ` (${a.gpuCores} cores)` : ''}`
-      : `${a.gpuName}`;
+      ? `${a.gpuCount || 1} GPU · ${a.gpuName}${a.vramTotalMB ? ` · ${(a.vramTotalMB / 1024).toFixed(1)} GB VRAM` : ''}${a.gpuCores ? ` (${a.gpuCores} CUDA cores)` : ''}`
+      : `${a.gpuName || 'Browser WebGL'}`;
     const storageText =
       a.storageFreeBytes > 0
         ? `${formatByteSize(a.storageFreeBytes)} free${a.storageTotalBytes ? ` / ${formatByteSize(a.storageTotalBytes)}` : ''}`
         : 'Browser Sandbox Quota';
-    const quota = DB ? DB.getDriveQuota() : { limitBytes: 0, freeBytes: 0 };
-    const quotaText = DB?.isAuthenticated?.()
-      ? quota.limitBytes > 0
-        ? `${formatByteSize(quota.freeBytes)} free / ${formatByteSize(quota.limitBytes)}`
-        : 'Drive Connected (Unlimited)'
-      : 'Not connected';
 
-    if (envPlatformBadge) envPlatformBadge.textContent = a.environment || 'Browser';
+    if (specGpuCountVal) {
+      specGpuCountVal.textContent = a.gpuAvailable
+        ? `${a.gpuCount || 1} GPU${(a.gpuCount || 1) > 1 ? 's' : ''}`
+        : '0 Dedicated GPU';
+    }
+    if (specGpuNameSub) {
+      specGpuNameSub.textContent = a.gpuAvailable
+        ? `${a.gpuName}${a.gpuCores ? ` (${a.gpuCores} cores)` : ''}`
+        : `${a.gpuName || 'Browser WebGL Fallback'}`;
+    }
+    if (specVramVal) {
+      specVramVal.textContent = a.vramTotalMB > 0
+        ? `${(a.vramTotalMB / 1024).toFixed(2)} GB VRAM`
+        : 'Shared GPU';
+    }
+    if (specVramSub) {
+      specVramSub.textContent = a.vramTotalMB > 0
+        ? `${a.vramFreeMB > 0 ? `${(a.vramFreeMB / 1024).toFixed(2)} GB free` : `${a.vramTotalMB} MB total`}`
+        : (a.gpuAvailable ? 'WebGPU buffer active' : 'Uses System RAM / CPU');
+    }
+    if (specCpuCoresVal) {
+      specCpuCoresVal.textContent = `${a.totalCores} CPU Cores`;
+    }
+    if (specCpuModelSub) {
+      specCpuModelSub.textContent = a.cpuModel || a.environment || 'Host CPU';
+    }
+    if (specRamVal) {
+      specRamVal.textContent = a.memoryTotalMB > 0
+        ? `${(a.memoryTotalMB / 1024).toFixed(1)} GB RAM`
+        : 'Browser RAM';
+    }
+    if (specDiskSub) {
+      specDiskSub.textContent = a.storageFreeBytes > 0
+        ? `${formatByteSize(a.storageFreeBytes)} disk free`
+        : storageText;
+    }
+
+    if (allocBarTrain) allocBarTrain.style.width = `${pctTrain}%`;
+    if (allocBarAnim) allocBarAnim.style.width = `${pctAnim}%`;
+    if (allocBarOffload) allocBarOffload.style.width = `${pctOffload}%`;
+
+    if (allocTrainVal) allocTrainVal.textContent = `${a.trainingCores} / ${tot} cores (${pctTrain}%)`;
+    if (allocAnimVal) allocAnimVal.textContent = `${a.animationCores} / ${tot} cores (${pctAnim}%)`;
+    if (allocOffloadVal) allocOffloadVal.textContent = `${a.offloadCores} / ${tot} cores (${pctOffload}%)`;
+
+    if (envPlatformBadge) {
+      envPlatformBadge.textContent = `${a.environment || 'Browser'} · ${a.gpuCount || 0}G/${tot}C`;
+    }
     if (envCpuSplitVal) {
-      envCpuSplitVal.textContent = `${a.animationCores}A / ${a.offloadCores}O / ${a.trainingCores}T (${a.totalCores})`;
+      envCpuSplitVal.textContent = `${a.animationCores}A / ${a.offloadCores}O / ${a.trainingCores}T (${tot})`;
     }
     if (envGpuVramVal) envGpuVramVal.textContent = gpuLabel;
     if (envStorageFreeVal) envStorageFreeVal.textContent = storageText;
     if (offloadStatusNote) {
-      offloadStatusNote.textContent = `${a.animationCores} Anim core${a.animationCores > 1 ? 's' : ''} · ${a.offloadCores} Offload Drive/IO · ${a.trainingCores} Train workers`;
+      offloadStatusNote.textContent = `Allocated: ${a.trainingCores}C Train · ${a.animationCores}C Anim · ${a.offloadCores}C Drive/IO`;
     }
-    if (authEnvBadge) authEnvBadge.textContent = `${a.environment} · ${a.totalCores} CPU`;
+    if (authEnvBadge) authEnvBadge.textContent = `${a.environment} · ${tot} CPU · ${a.gpuCount || 0} GPU`;
     if (authEnvSummary) {
-      authEnvSummary.textContent = `CPU Split: ${a.animationCores} Anim, ${a.offloadCores} Offload, ${a.trainingCores} Train · GPU: ${gpuLabel} · Storage: ${storageText}`;
+      authEnvSummary.textContent = `CPUs: ${tot} cores (${a.animationCores} Anim, ${a.offloadCores} Offload, ${a.trainingCores} Train) · GPUs: ${a.gpuCount || 0} (${gpuLabel}) · Storage: ${storageText}`;
     }
     renderDriveStorageDashboardUI();
   }
@@ -1155,7 +1231,10 @@
     let totalCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
     let envName = 'Browser Static Runtime';
     let isCloud = false;
-    let gpu = { available: false, name: 'Checking WebGL...', vramTotalMB: 0, vramFreeMB: 0, gpuCores: 0 };
+    let cpuModel = 'Host CPU';
+    let memoryTotalMB = typeof navigator !== 'undefined' && navigator.deviceMemory ? Math.round(navigator.deviceMemory * 1024) : 0;
+    let memoryFreeMB = 0;
+    let gpu = { available: false, count: 0, name: 'Checking WebGL...', vramTotalMB: 0, vramFreeMB: 0, gpuCores: 0 };
     let storage = { freeBytes: 0, totalBytes: 0 };
 
     // 1. Detect GPU name via WebGL debug renderer
@@ -1166,7 +1245,13 @@
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         if (dbg) {
           const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
-          if (renderer) gpu.name = extractCleanGpuName(renderer);
+          if (renderer) {
+            gpu.name = extractCleanGpuName(renderer);
+            if (!/swiftshader|llvmpipe|software|checking/i.test(gpu.name)) {
+              gpu.available = true;
+              gpu.count = 1;
+            }
+          }
         }
       }
     } catch (_) {}
@@ -1177,6 +1262,7 @@
         const adapter = await navigator.gpu.requestAdapter();
         if (adapter) {
           gpu.available = true;
+          gpu.count = 1;
           if (adapter.limits?.maxBufferSize) {
             gpu.vramTotalMB = Math.round(adapter.limits.maxBufferSize / (1024 * 1024));
           }
@@ -1207,6 +1293,9 @@
           envName = srv.environment || envName;
           isCloud = Boolean(srv.isCloud);
           totalCores = Number(srv.cpu?.totalCores) || totalCores;
+          if (srv.cpu?.model) cpuModel = srv.cpu.model;
+          if (Number(srv.cpu?.memoryTotalMB) > 0) memoryTotalMB = Number(srv.cpu.memoryTotalMB);
+          if (Number(srv.cpu?.memoryFreeMB) > 0) memoryFreeMB = Number(srv.cpu.memoryFreeMB);
           if (srv.gpu?.available) {
             gpu = srv.gpu;
           }
@@ -1219,6 +1308,9 @@
 
     computeAllocation = allocateComputeCores({
       totalCores,
+      cpuModel,
+      memoryTotalMB,
+      memoryFreeMB,
       environment: envName,
       isCloud,
       gpu,
@@ -1253,8 +1345,8 @@
       masterBiases: isChatbot || !proj.network ? null : proj.network.masterBiases,
       adamStep: isChatbot || !proj.network ? 0 : proj.network.adamStep || 0,
       chatbotState: isChatbot && proj.chatbotModel ? proj.chatbotModel.exportState() : null,
-      chatbotSegments: isChatbot && Array.isArray(proj.chatbotSegments) ? proj.chatbotSegments.slice(0, 6000) : [],
-      chatbotRawText: isChatbot ? String(proj.chatbotRawText || '').slice(0, 3000000) : '',
+      chatbotSegments: isChatbot && Array.isArray(proj.chatbotSegments) ? proj.chatbotSegments : [],
+      chatbotRawText: isChatbot ? String(proj.chatbotRawText || '') : '',
       chatbotSegmentMode: proj.chatbotSegmentMode || 'sentences',
       chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(proj.chatbotOrder) || 5)),
       chatbotOrderMode: proj.chatbotOrderMode || 'all5',
@@ -1726,14 +1818,9 @@
         content: rawText,
         segmentMode: proj.chatbotSegmentMode || 'sentences',
       });
-      const stats = estimateChatbotStorageStats(proj.chatbotModel, segRes.segmentCount);
-      if (stats.exceedsLimit) {
-        if (cbFileStatusEl) cbFileStatusEl.textContent = 'Exceeds 20 MB cap.';
-        return;
-      }
       proj.uploadedFileId = fileRec.id;
       proj.uploadedFileName = fileRec.name;
-      proj.chatbotRawText = rawText.slice(0, 3000000);
+      proj.chatbotRawText = rawText;
       proj.chatbotSegments = segRes.segments;
       proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
       proj.trainingProgress = null;
@@ -1757,21 +1844,6 @@
         fileStatusEl.textContent = 'Raw text files belong to Token Chatbot projects.';
         return;
       }
-    }
-
-    // Enforce 20 MB model size cap before attaching
-    const testMeta = {
-      projectName: proj.name,
-      projectType: proj.projectType,
-      bits: proj.precisionBits,
-      trainedPairs: fileRec.samples,
-    };
-    const projectedStats = computeNetworkStorageStats(proj.network, proj.precisionBits, testMeta);
-    if (projectedStats.exceedsLimit) {
-      sizeLimitAlert.hidden = false;
-      sizeLimitAlert.textContent = `Blocked: dataset + model (${formatByteSize(projectedStats.downloadBytes)}) exceeds 20.00 MB limit.`;
-      fileStatusEl.textContent = 'Exceeds 20 MB maximum model size cap.';
-      return;
     }
 
     sizeLimitAlert.hidden = true;
@@ -1886,7 +1958,7 @@
       const input = document.createElement('input');
       input.type = 'number';
       input.min = '1';
-      input.max = '64';
+      input.max = '4096';
       input.value = String(proj.hiddenCounts[i]);
       input.setAttribute('aria-label', `Hidden layer ${i + 1} neurons`);
 
@@ -1895,13 +1967,7 @@
         const active = getActiveProject();
         if (!active) return;
         const prevVal = active.hiddenCounts[i];
-        const nextVal = clampInt(input.value, 1, 64, prevVal);
-        const testSizes = getLayerSizes(active);
-        testSizes[1 + i] = nextVal;
-        if (!validateArchitectureWithinCap(active, testSizes, active.precisionBits)) {
-          input.value = String(prevVal);
-          return;
-        }
+        const nextVal = clampInt(input.value, 1, 4096, prevVal);
         active.hiddenCounts[i] = nextVal;
         rebuildActiveNetwork();
       });
@@ -1918,19 +1984,7 @@
   }
 
   function validateArchitectureWithinCap(proj, proposedSizes, proposedBits) {
-    const stats = computeNetworkStorageStats(
-      proj.network,
-      proj.precisionBits,
-      getProjectExportMeta(proj)
-    );
-    const estPairsBytes = Math.max(0, stats.downloadBytes - estimateArchitectureDownloadBytes(proj.network.layerSizes, proj.precisionBits, 0));
-    const estTotal = estimateArchitectureDownloadBytes(proposedSizes, proposedBits, estPairsBytes);
-    if (estTotal > MAX_MODEL_BYTES) {
-      sizeLimitAlert.hidden = false;
-      sizeLimitAlert.textContent = `Blocked: exceeds 20.00 MB max model cap (${formatByteSize(estTotal)}).`;
-      return false;
-    }
-    sizeLimitAlert.hidden = true;
+    if (sizeLimitAlert) sizeLimitAlert.hidden = true;
     return true;
   }
 
@@ -2679,16 +2733,27 @@
       delta && delta.dWeights ? `${stats.weights} (${fmtSigned(delta.dWeights)})` : String(stats.weights);
 
     precisionBitsSelect.value = String(stats.bits);
-    sizeRawVal.textContent = formatByteSize(stats.rawBytes);
-    sizeDownloadVal.textContent = formatByteSize(stats.downloadBytes);
+    if (sizeTotalParamsVal) {
+      sizeTotalParamsVal.textContent = `${stats.totalParams.toLocaleString()} params (${stats.bits}-bit)`;
+    }
+    sizeRawVal.textContent = `${formatMegabytes(stats.rawBytes)} (${formatByteSize(stats.rawBytes)})`;
+    sizeDownloadVal.textContent = `${formatMegabytes(stats.downloadBytes)} (${formatByteSize(stats.downloadBytes)})`;
 
-    // 20 MB Cap Bar
-    sizeCapText.textContent = `${formatByteSize(stats.downloadBytes)} / 20.00 MB`;
-    const pct = Math.max(0.5, stats.usagePercent);
+    const samplePairs = proj.uploadedSamples?.length || proj.sessionPairs?.length || 0;
+    const tokenTotal = proj.datasetStats?.totalTokens ?? 0;
+    const nnCtxText =
+      proj.projectType === 'image-compress'
+        ? `Bottleneck ${proj.network.layerSizes.join('-')} · ${samplePairs} img`
+        : proj.projectType === 'image'
+          ? `Grid ${proj.inputCount}→${proj.outputCount} · ${samplePairs} img`
+          : `${proj.inputCount} In → ${proj.outputCount} Out · ${tokenTotal} tok`;
+    if (nnContextWindowVal) nnContextWindowVal.textContent = nnCtxText;
+
+    // Unlimited MB Progress Gauge (No 20 MB Cap)
+    sizeCapText.textContent = `${formatMegabytes(stats.downloadBytes)} / Unlimited MB`;
+    const pct = stats.downloadBytes > 0 ? Math.max(2, stats.usagePercent) : 0;
     sizeCapBar.style.width = `${pct.toFixed(2)}%`;
-    sizeCapBar.className = `progress-fill${
-      stats.usagePercent >= 92 ? ' limit' : stats.usagePercent >= 75 ? ' warn' : ''
-    }`;
+    sizeCapBar.className = 'progress-fill';
 
     if (delta && (delta.dRawBytes !== 0 || delta.dDownloadBytes !== 0 || delta.dNeurons !== 0)) {
       const byteChange = delta.dDownloadBytes !== 0 ? delta.dDownloadBytes : delta.dRawBytes;
@@ -2698,14 +2763,14 @@
       sizeCostNote.classList.add('has-delta');
 
       if (delta.kind === 'precision') {
-        sizeCostNote.textContent = `${stats.bits}-bit (${stats.decimals} dec): ${fmtSignedBytes(delta.dRawBytes)} raw · ${fmtSignedBytes(delta.dDownloadBytes)} download`;
+        sizeCostNote.textContent = `${stats.bits}-bit (${stats.decimals} dec): ${fmtSignedBytes(byteChange)} · ${formatMegabytes(stats.rawBytes)} params`;
       } else {
-        sizeCostNote.textContent = `Cost: ${fmtSigned(delta.dNeurons)} neurons, ${fmtSigned(delta.dBiases)} biases, ${fmtSigned(delta.dWeights)} weights · ${fmtSignedBytes(delta.dRawBytes)} raw · ${fmtSignedBytes(delta.dDownloadBytes)} file`;
+        sizeCostNote.textContent = `Cost: ${fmtSigned(delta.dNeurons)} neurons, ${fmtSigned(delta.dBiases)} biases, ${fmtSigned(delta.dWeights)} weights · ${formatMegabytes(stats.rawBytes)} params`;
       }
     } else {
       sizeCostBadge.hidden = true;
       sizeCostNote.classList.remove('has-delta');
-      sizeCostNote.textContent = `${stats.totalParams} params (${stats.weights} weights + ${stats.biases} biases)`;
+      sizeCostNote.textContent = `${stats.totalParams.toLocaleString()} params (${formatMegabytes(stats.rawBytes)}) · Unlimited MB`;
     }
 
     precisionTiersList.innerHTML = '';
@@ -2715,13 +2780,92 @@
       const left = document.createElement('span');
       left.textContent = `${tier.bits}-bit (${tier.decimals}d)`;
       const right = document.createElement('span');
-      right.textContent = `${formatByteSize(tier.rawBytes)} · ${formatByteSize(tier.downloadBytes)}`;
+      right.textContent = `${formatMegabytes(tier.rawBytes)} · ${formatMegabytes(tier.downloadBytes)}`;
       row.appendChild(left);
       row.appendChild(right);
       precisionTiersList.appendChild(row);
     }
 
+    renderTopAndContextModelStats(proj, stats, nnCtxText, samplePairs);
     updateDownloadButton(proj, stats.downloadBytes);
+  }
+
+  /** Syncs the Top-of-Stage Stats Strip & Right-Sidebar Context/Stats Card for any active model. */
+  function renderTopAndContextModelStats(proj, nnStats = null, nnCtxOverride = '', nnSamplesOverride = null) {
+    if (!proj) {
+      if (stageStatParams) stageStatParams.textContent = '0 params (0.00 MB)';
+      if (stageStatLimit) stageStatLimit.textContent = 'Unlimited MB';
+      if (stageStatContext) stageStatContext.textContent = 'No model selected';
+      if (stageStatStatus) stageStatStatus.textContent = 'Idle';
+      if (rightModelLimitBadge) rightModelLimitBadge.textContent = 'Unlimited MB';
+      if (rightStatContext) rightStatContext.textContent = '-';
+      if (rightStatParams) rightStatParams.textContent = '0 params · 0.00 MB';
+      if (rightStatTrained) rightStatTrained.textContent = '0 pairs · Untrained';
+      return;
+    }
+
+    if (isChatbotProject(proj)) {
+      const m = proj.chatbotModel || new TokenChatbotModel();
+      const summary = m.getModelSummary(proj.chatbotSegments);
+      const segs = proj.chatbotSegments?.length || 0;
+      const stats = estimateChatbotStorageStats(m, segs);
+      const paramEntries = stats.vocabCount + stats.transitions;
+      const mbLabel = formatMegabytes(stats.estimatedBytes);
+      const ctxLabel =
+        summary.progressive && summary.contextWindow > 1
+          ? `${summary.contextWindow} words (Cycles 1→${summary.contextWindow}) · ${summary.segmentTokenCount} tok`
+          : `${summary.contextWindow} word(s) · ${summary.segmentTokenCount} tok`;
+      const stateText =
+        proj.trainingStatus === 'running'
+          ? 'Training...'
+          : proj.hasTrained
+            ? `Trained · ${summary.accuracyPct}% Acc`
+            : 'Ready';
+
+      if (stageStatParams) stageStatParams.textContent = `${paramEntries.toLocaleString()} (${mbLabel})`;
+      if (stageStatLimit) stageStatLimit.textContent = 'Unlimited MB';
+      if (stageStatContext) stageStatContext.textContent = ctxLabel;
+      if (stageStatStatus) stageStatStatus.textContent = segs > 0 && !proj.hasTrained ? `${segs} segs · Ready` : stateText;
+      if (rightModelLimitBadge) rightModelLimitBadge.textContent = 'Unlimited MB';
+      if (rightStatContext) rightStatContext.textContent = ctxLabel;
+      if (rightStatParams) rightStatParams.textContent = `${paramEntries.toLocaleString()} · ${mbLabel}`;
+      if (rightStatTrained) rightStatTrained.textContent = `${segs} segs · ${stateText}`;
+      return;
+    }
+
+    const stats =
+      nnStats || computeNetworkStorageStats(proj.network, proj.precisionBits, getProjectExportMeta(proj));
+    const samplePairs =
+      nnSamplesOverride !== null
+        ? nnSamplesOverride
+        : proj.uploadedSamples?.length || proj.sessionPairs?.length || 0;
+    const tokenTotal = proj.datasetStats?.totalTokens ?? 0;
+    const ctxText =
+      nnCtxOverride ||
+      (proj.projectType === 'image-compress'
+        ? `Bottleneck ${proj.network.layerSizes.join('-')} · ${samplePairs} img`
+        : proj.projectType === 'image'
+          ? `Grid ${proj.inputCount}→${proj.outputCount} · ${samplePairs} img`
+          : `${proj.inputCount} In → ${proj.outputCount} Out · ${tokenTotal} tok`);
+    const paramMb = formatMegabytes(stats.rawBytes);
+    const fileMb = formatMegabytes(stats.downloadBytes);
+    const statusLabel =
+      proj.trainingStatus === 'running'
+        ? 'Training...'
+        : proj.trainingStatus === 'paused'
+          ? 'Paused'
+          : proj.hasTrained
+            ? `Trained ✓ (${samplePairs} pairs)`
+            : `Ready · Untrained`;
+
+    if (stageStatParams) stageStatParams.textContent = `${stats.totalParams.toLocaleString()} (${paramMb})`;
+    if (stageStatLimit) stageStatLimit.textContent = `Unlimited MB (${fileMb})`;
+    if (stageStatContext) stageStatContext.textContent = ctxText;
+    if (stageStatStatus) stageStatStatus.textContent = statusLabel;
+    if (rightModelLimitBadge) rightModelLimitBadge.textContent = 'Unlimited MB';
+    if (rightStatContext) rightStatContext.textContent = ctxText;
+    if (rightStatParams) rightStatParams.textContent = `${stats.totalParams.toLocaleString()} (${paramMb}) · File ${fileMb}`;
+    if (rightStatTrained) rightStatTrained.textContent = statusLabel;
   }
 
   function updateDownloadButton(proj, downloadBytesOverride = null) {
@@ -2850,6 +2994,7 @@
       renderSavedFilesLibrary();
       renderProjectsList();
       updateWeightsPersistenceUI(null);
+      renderTopAndContextModelStats(null);
       drawNetwork();
       return;
     }
@@ -3035,13 +3180,15 @@
     if (cbPenaltiesVal) cbPenaltiesVal.textContent = String(m.penaltyCount);
     if (cbTransitionsVal) cbTransitionsVal.textContent = String(stats.transitions);
     if (cbChecksVal) cbChecksVal.textContent = `${m.correctCount} / ${m.totalChecks}`;
-    if (cbCapText) cbCapText.textContent = `${formatByteSize(stats.estimatedBytes)} / 20.00 MB`;
-    if (cbCapBar) {
-      cbCapBar.style.width = `${Math.max(0.5, stats.usagePercent).toFixed(2)}%`;
-      cbCapBar.className = `progress-fill${
-        stats.usagePercent >= 92 ? ' limit' : stats.usagePercent >= 75 ? ' warn' : ''
-      }`;
+    if (cbParamsMbVal) {
+      cbParamsMbVal.textContent = `${formatMegabytes(stats.estimatedBytes)} (${(stats.vocabCount + stats.transitions).toLocaleString()} entries)`;
     }
+    if (cbCapText) cbCapText.textContent = `${formatMegabytes(stats.estimatedBytes)} / Unlimited MB`;
+    if (cbCapBar) {
+      cbCapBar.style.width = `${(stats.estimatedBytes > 0 ? Math.max(2, stats.usagePercent) : 0).toFixed(2)}%`;
+      cbCapBar.className = 'progress-fill';
+    }
+    renderTopAndContextModelStats(proj);
     if (cbLiveStatus) {
       const plan = resolveNgramCyclePlan(proj.chatbotOrderMode || proj.chatbotOrder || 'all5', proj.chatbotProgressive);
       const cycleDesc = plan.progressive && plan.maxOrder > 1
@@ -3348,9 +3495,11 @@
       drawChatbotCanvas(undefined, true);
       return;
     }
-    const rect = stage.getBoundingClientRect();
+    const container = canvas.parentElement || stage;
+    const rect = container.getBoundingClientRect();
     const width = Math.max(1, Math.floor(rect.width));
     const height = Math.max(1, Math.floor(rect.height));
+    if (rect.width <= 0 || rect.height <= 0) return;
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
 
@@ -3362,12 +3511,15 @@
   function computeLayout(widthOverride, heightOverride) {
     const proj = getActiveProject();
     if (!proj || !proj.network) return;
-    const rect = stage.getBoundingClientRect();
+    const container = canvas.parentElement || stage;
+    const rect = container.getBoundingClientRect();
     const width = widthOverride || Math.max(1, rect.width);
     const height = heightOverride || Math.max(1, rect.height);
     const sizes = proj.network.layerSizes;
     const numLayers = sizes.length;
-    const maxNeurons = Math.max(...sizes);
+    const MAX_DRAWN_PER_LAYER = 36;
+    const visualCounts = sizes.map((c) => Math.min(MAX_DRAWN_PER_LAYER, c));
+    const maxNeurons = Math.max(...visualCounts);
 
     const padX = Math.max(56, Math.min(130, width * 0.12));
     const padY = Math.max(46, Math.min(84, height * 0.11));
@@ -3380,22 +3532,35 @@
 
     const nodes = [];
     for (let l = 0; l < numLayers; l++) {
-      const count = sizes[l];
+      const totalCount = sizes[l];
+      const drawnCount = visualCounts[l];
       const x = numLayers === 1 ? width / 2 : padX + (usableW * l) / (numLayers - 1);
       const layerNodes = [];
       const spanH =
-        count === 1
+        drawnCount === 1
           ? 0
-          : Math.min(usableH, (count - 1) * Math.max(radius * 3.1, usableH / Math.max(1, count)));
+          : Math.min(usableH, (drawnCount - 1) * Math.max(radius * 3.1, usableH / Math.max(1, drawnCount)));
       const startY = height / 2 - spanH / 2;
 
-      for (let i = 0; i < count; i++) {
-        const y = count === 1 ? height / 2 : startY + (spanH * i) / (count - 1);
+      for (let i = 0; i < drawnCount; i++) {
+        const actualIdx =
+          drawnCount >= totalCount
+            ? i
+            : Math.min(totalCount - 1, Math.round((i * (totalCount - 1)) / Math.max(1, drawnCount - 1)));
+        const y = drawnCount === 1 ? height / 2 : startY + (spanH * i) / (drawnCount - 1);
         let color = COLORS.hidden;
         if (l === 0) color = COLORS.input;
         else if (l === numLayers - 1) color = COLORS.output;
 
-        layerNodes.push({ layer: l, index: i, x, y, color });
+        layerNodes.push({
+          layer: l,
+          index: i,
+          actualIndex: actualIdx,
+          layerTotalCount: totalCount,
+          x,
+          y,
+          color,
+        });
       }
       nodes.push(layerNodes);
     }
@@ -3406,7 +3571,7 @@
       for (let l = 0; l < numLayers - 1; l++) {
         totalEdgesEst += nodes[l].length * nodes[l + 1].length;
       }
-      // Keep rendering silky-smooth even if user builds large topologies near 20 MB cap
+      // Keep rendering silky-smooth even on unlimited-MB models
       const maxEdgesToDraw = 1600;
       const skipStep = totalEdgesEst > maxEdgesToDraw ? Math.ceil(totalEdgesEst / maxEdgesToDraw) : 1;
       let counter = 0;
@@ -3419,8 +3584,8 @@
               const stagger = 0.25 + (((i * 5 + j * 3) % 7) / 6) * 0.5;
               edges.push({
                 layer: l,
-                fromIdx: i,
-                toIdx: j,
+                fromIdx: fromLayer[i].actualIndex,
+                toIdx: toLayer[j].actualIndex,
                 from: fromLayer[i],
                 to: toLayer[j],
                 labelT: stagger,
@@ -4982,12 +5147,6 @@
       segmentMode: mode,
     });
 
-    const projected = estimateChatbotStorageStats(proj.chatbotModel, segRes.segmentCount);
-    if (projected.exceedsLimit || trimmed.length > MAX_CHATBOT_BYTES) {
-      if (cbFileStatusEl) cbFileStatusEl.textContent = 'Blocked: exceeds 20.00 MB limit.';
-      return;
-    }
-
     if (saveToLibrary) {
       const fileRec = {
         id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4995,7 +5154,7 @@
         name: filename,
         sizeBytes: content.length,
         uploadedAt: Date.now(),
-        rawContent: trimmed.slice(0, 3000000),
+        rawContent: trimmed,
         samples: [],
         segmentsMeta: {
           segmentCount: segRes.segmentCount,
@@ -5010,7 +5169,7 @@
     }
 
     proj.uploadedFileName = filename;
-    proj.chatbotRawText = trimmed.slice(0, 3000000);
+    proj.chatbotRawText = trimmed;
     proj.chatbotSegments = segRes.segments;
     proj.trainingProgress = null;
     if (proj.trainingStatus === 'paused') proj.trainingStatus = 'idle';
@@ -5857,16 +6016,11 @@
     }
   });
 
-  // Top Bar Controls (with 20 MB Cap enforcement)
+  // Top Bar Controls (Unlimited MB Model Sizing Enabled)
   inputNeuronsEl.addEventListener('input', () => {
     const proj = getActiveProject();
     if (!proj || state.anim) return;
-    const nextVal = clampInt(inputNeuronsEl.value, 1, 64, proj.inputCount);
-    const proposed = [nextVal, ...proj.hiddenCounts.slice(0, proj.hiddenLayerCount), proj.outputCount];
-    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
-      inputNeuronsEl.value = String(proj.inputCount);
-      return;
-    }
+    const nextVal = clampInt(inputNeuronsEl.value, 1, 1024, proj.inputCount);
     proj.inputCount = nextVal;
     rebuildActiveNetwork();
   });
@@ -5878,16 +6032,7 @@
   hiddenLayersEl.addEventListener('input', () => {
     const proj = getActiveProject();
     if (!proj || state.anim) return;
-    const nextVal = clampInt(hiddenLayersEl.value, 0, 8, proj.hiddenLayerCount);
-    const nextHidden = [];
-    for (let i = 0; i < nextVal; i++) {
-      nextHidden.push(proj.hiddenCounts[i] !== undefined ? proj.hiddenCounts[i] : 4);
-    }
-    const proposed = [proj.inputCount, ...nextHidden, proj.outputCount];
-    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
-      hiddenLayersEl.value = String(proj.hiddenLayerCount);
-      return;
-    }
+    const nextVal = clampInt(hiddenLayersEl.value, 0, 16, proj.hiddenLayerCount);
     proj.hiddenLayerCount = nextVal;
     for (let i = 0; i < nextVal; i++) {
       if (proj.hiddenCounts[i] === undefined) proj.hiddenCounts[i] = 4;
@@ -5903,12 +6048,7 @@
   outputNeuronsEl.addEventListener('input', () => {
     const proj = getActiveProject();
     if (!proj || state.anim) return;
-    const nextVal = clampInt(outputNeuronsEl.value, 1, 64, proj.outputCount);
-    const proposed = [proj.inputCount, ...proj.hiddenCounts.slice(0, proj.hiddenLayerCount), nextVal];
-    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
-      outputNeuronsEl.value = String(proj.outputCount);
-      return;
-    }
+    const nextVal = clampInt(outputNeuronsEl.value, 1, 1024, proj.outputCount);
     proj.outputCount = nextVal;
     rebuildActiveNetwork();
   });
@@ -5940,11 +6080,7 @@
         chatbotState: proj.chatbotModel.exportState(),
         segmentCount: proj.chatbotSegments?.length || 0,
       };
-      const jsonStr = JSON.stringify(payload, null, 2);
-      if (jsonStr.length > MAX_CHATBOT_BYTES) {
-        if (cbLiveStatus) cbLiveStatus.textContent = 'Chatbot model exceeds 20 MB cap.';
-        return;
-      }
+      const jsonStr = JSON.stringify(payload);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -5966,12 +6102,10 @@
       bits: proj.precisionBits || 16,
       trainedPairs: priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs,
     });
-    const jsonStr = JSON.stringify(payload, null, 2);
-    if (jsonStr.length > MAX_MODEL_BYTES) {
-      sizeLimitAlert.hidden = false;
-      sizeLimitAlert.textContent = 'Model file exceeds 20.00 MB limit — lower precision or dataset size.';
-      return;
-    }
+    const paramStats = computeNetworkStorageStats(proj.network, proj.precisionBits || 16, {
+      trainedPairs: [],
+    });
+    const jsonStr = paramStats.totalParams > 100000 ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -5988,10 +6122,6 @@
     const proj = getActiveProject();
     if (!proj || state.anim) return;
     const nextBits = Number(precisionBitsSelect.value) || 16;
-    if (!validateArchitectureWithinCap(proj, proj.network.layerSizes, nextBits)) {
-      precisionBitsSelect.value = String(proj.precisionBits);
-      return;
-    }
     const prevStats = computeNetworkStorageStats(
       proj.network,
       proj.precisionBits,
@@ -6210,11 +6340,6 @@
     const file = e.target.files && e.target.files[0];
     if (!file || !proj) return;
 
-    if (file.size > MAX_MODEL_BYTES) {
-      fileStatusEl.textContent = `File exceeds 20.00 MB limit (${formatByteSize(file.size)}).`;
-      return;
-    }
-
     fileStatusEl.textContent = `Processing ${file.name} in background worker...`;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -6229,13 +6354,6 @@
           const model = parsed.model;
           const nn = NeuralNetwork.fromExport(model);
           const sizes = nn.layerSizes;
-          const modelStats = computeNetworkStorageStats(nn, Number(model.precision?.bits) || 16, {
-            trainedPairs: model.trainedPairs || [],
-          });
-          if (modelStats.exceedsLimit) {
-            fileStatusEl.textContent = 'Model exceeds 20.00 MB limit.';
-            return;
-          }
 
           proj.projectType = model.projectType || proj.projectType;
           proj.inputCount = sizes[0];
@@ -6279,18 +6397,6 @@
 
         if (parsed.samples.length === 0) {
           fileStatusEl.textContent = 'File contained no valid input/output pairs.';
-          return;
-        }
-
-        const projected = computeNetworkStorageStats(proj.network, proj.precisionBits, {
-          projectName: proj.name,
-          projectType: proj.projectType,
-          trainedPairs: parsed.samples,
-        });
-        if (projected.exceedsLimit) {
-          sizeLimitAlert.hidden = false;
-          sizeLimitAlert.textContent = `Blocked: dataset + model (${formatByteSize(projected.downloadBytes)}) exceeds 20.00 MB cap.`;
-          fileStatusEl.textContent = 'Exceeds 20 MB maximum model size cap.';
           return;
         }
 
@@ -6358,11 +6464,6 @@
       const proj = getActiveProject();
       const file = e.target.files && e.target.files[0];
       if (!file || !proj || !isChatbotProject(proj)) return;
-      if (file.size > MAX_CHATBOT_BYTES) {
-        if (cbFileStatusEl) cbFileStatusEl.textContent = 'File exceeds 20.00 MB cap.';
-        cbFileUploadInput.value = '';
-        return;
-      }
       const reader = new FileReader();
       reader.onload = async () => {
         try {
@@ -6601,6 +6702,8 @@
 
       proj.chatbotLastStep = {
         prefixTokens: fixRes.promptTokens,
+        orderUsed: fixRes.promptTokens.length,
+        targetOrder: Math.min(MAX_NGRAM_ORDER, proj.chatbotModel.maxOrder || 5),
         beforePredicted: fixRes.penalizedToken,
         targetToken: fixRes.correctedTo,
         hit: false,
@@ -6714,7 +6817,7 @@
         const dx = mx - node.x;
         const dy = my - node.y;
         if (dx * dx + dy * dy <= hitR * hitR) {
-          found = { layer: l, index: i };
+          found = { layer: l, index: node.actualIndex !== undefined ? node.actualIndex : i };
           break;
         }
       }
@@ -7237,6 +7340,16 @@
     showGoogleAuthGate('Signed out cleanly. All local memory cleared — enter Client ID to connect.');
   }
 
+  if (toggleSpecsBtn && specsDashboardBody) {
+    toggleSpecsBtn.addEventListener('click', () => {
+      state.specsPanelOpen = !state.specsPanelOpen;
+      specsDashboardBody.hidden = !state.specsPanelOpen;
+      toggleSpecsBtn.setAttribute('aria-expanded', String(state.specsPanelOpen));
+      if (specsToggleChevron) {
+        specsToggleChevron.textContent = state.specsPanelOpen ? '▾' : '▸';
+      }
+    });
+  }
   if (rescanEnvBtn) {
     rescanEnvBtn.addEventListener('click', () => {
       scanCloudAndBrowserEnvironment();

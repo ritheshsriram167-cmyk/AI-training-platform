@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const MAX_CHATBOT_BYTES = 20 * 1024 * 1024; // 20 MB cap matching app storage limit
+  const MAX_CHATBOT_BYTES = Number.POSITIVE_INFINITY; // Unlimited chatbot corpus & model size
   const MAX_NGRAM_ORDER = 5; // Context window strictly capped up to 5 previous words
   const DEFAULT_MAX_REPLY_TOKENS = 16; // Default generated continuation tokens per chat reply
 
@@ -802,13 +802,16 @@
     const vocabCount = model ? model.vocabCount : 0;
     const transitions = model ? model.getTransitionCount() : 0;
     const estimatedBytes = Math.round(vocabCount * 28 + transitions * 36 + segmentsCount * 96 + 512);
+    const estimatedMB = estimatedBytes / (1024 * 1024);
     return {
       vocabCount,
       transitions,
       estimatedBytes,
+      estimatedMB,
       maxBytes: MAX_CHATBOT_BYTES,
-      exceedsLimit: estimatedBytes > MAX_CHATBOT_BYTES,
-      usagePercent: Math.min(100, (estimatedBytes / MAX_CHATBOT_BYTES) * 100),
+      isUnlimited: true,
+      exceedsLimit: false,
+      usagePercent: estimatedBytes === 0 ? 0 : Math.min(100, Math.log10(1 + estimatedMB) * 38),
     };
   }
 
