@@ -2057,17 +2057,21 @@ body.sidebar-open #sidebar {
 
 .drive-sync-timer {
   font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--ok-green);
   padding: 2px 6px;
   border-radius: 999px;
   background-color: rgba(48, 209, 88, 0.12);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .drive-mini-btn {
   padding: 4px 8px !important;
   font-size: 11px !important;
   line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .env-scanner-panel {
@@ -2077,12 +2081,20 @@ body.sidebar-open #sidebar {
 .env-head-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .env-rescan-btn {
-  padding: 2px 7px;
+  padding: 3px 8px;
   font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cap-label-line code {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .auth-overlay {

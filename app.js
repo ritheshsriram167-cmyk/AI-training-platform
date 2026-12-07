@@ -7108,8 +7108,9 @@
     state.driveLocalMode = true;
     if (googleAuthOverlay) googleAuthOverlay.hidden = true;
     if (driveAccountBar) driveAccountBar.hidden = false;
-    if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode (Drive Disconnected)';
-    if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Local 10m Off';
+    if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode';
+    if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Offline 10m';
+    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect';
     if (state.projects.length === 0) {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
       state.projects = [initialProject];
@@ -7161,6 +7162,7 @@
         googleAuthStatus.textContent = `Responding (${conn.ping.latencyMs}ms) · Available Drive Storage: ${freeStr}`;
       }
       if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Connected';
+      if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
       if (driveAccountBar) driveAccountBar.hidden = false;
       if (googleAuthOverlay) googleAuthOverlay.hidden = true;
 
