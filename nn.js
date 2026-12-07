@@ -936,7 +936,8 @@
     const abs = Math.abs(bytes);
     if (abs < 1024) return `${Math.round(bytes)} B`;
     if (abs < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (abs < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
   function utf8ByteLength(str) {

@@ -743,19 +743,36 @@
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
-        <h2 id="google-auth-title" class="modal-title">Connect Personal Google Drive</h2>
+        <div class="auth-title-wrap">
+          <h2 id="google-auth-title" class="modal-title">Connect Personal Google Drive</h2>
+          <span class="auth-subtitle">15 GB Free Personal Drive · $0 Google OAuth Setup · Private Cloud Storage</span>
+        </div>
         <span class="compute-pill">Zero Local DB · Drive Cloud DB</span>
       </div>
       <p class="auth-desc">
-        All neural models, checkpoints, uploaded datasets, and 10-minute status logs are stored privately in your personal <strong>Google Drive</strong> (<code>NeuralPlatform_DB/</code>) so you can resume seamlessly across Kaggle, cloud notebooks, or local browsers.
+        All neural models, checkpoints, uploaded datasets, and 10-minute status logs are stored privately in your personal <strong>Google Drive</strong> folder (<code>NeuralPlatform_DB/</code>) so you can pause and resume anywhere across Kaggle notebooks, cloud runtimes, or local browsers.
       </p>
 
-      <div class="auth-env-box">
-        <div class="compute-head">
-          <span class="option-label">Detected Runtime Environment</span>
-          <code id="auth-env-badge" class="compute-pill">Scanning...</code>
+      <div class="auth-grid-row">
+        <div class="auth-env-box">
+          <div class="compute-head">
+            <span class="option-label">Detected Runtime Environment</span>
+            <code id="auth-env-badge" class="compute-pill">Scanning...</code>
+          </div>
+          <div id="auth-env-summary" class="muted-note">Scanning CPU, GPU, VRAM and storage...</div>
         </div>
-        <div id="auth-env-summary" class="muted-note">Scanning CPU, GPU, VRAM and storage...</div>
+
+        <div class="auth-env-box">
+          <div class="compute-head">
+            <span class="option-label">Free Google Cloud OAuth Setup</span>
+            <span class="compute-pill">Free ($0)</span>
+          </div>
+          <div class="muted-note auth-steps-note">
+            1. Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Enable Google Drive API</a><br />
+            2. Create Web Client at <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Google Cloud Credentials</a><br />
+            3. Add JS Origin: <code id="auth-origin-code">http://localhost:8765</code>
+          </div>
+        </div>
       </div>
 
       <div class="modal-field">
@@ -768,10 +785,7 @@
             placeholder="Paste your xxxx.apps.googleusercontent.com Client ID"
             autocomplete="off"
           />
-          <button id="google-save-client-id-btn" type="button" class="secondary-btn drive-mini-btn">Save ID</button>
-        </div>
-        <div class="muted-note">
-          Add origin <code id="auth-origin-code">http://localhost:8765</code> in Google Cloud Console &rarr; Credentials &rarr; Authorized JS origins (enable Google Drive API).
+          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Save ID</button>
         </div>
       </div>
 

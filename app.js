@@ -1046,6 +1046,17 @@
     }
   }
 
+  function extractCleanGpuName(rawRenderer) {
+    let txt = String(rawRenderer || '').trim();
+    if (!txt) return 'Unknown GPU';
+    const angleMatch = txt.match(/ANGLE\s*\([^,]+,\s*(.+)\)/i);
+    if (angleMatch && angleMatch[1]) {
+      txt = angleMatch[1].trim();
+    }
+    txt = txt.replace(/\s*\(0x[0-9a-f]+\).*/i, '').replace(/\s+Direct3D\d+.*$/i, '').trim();
+    return txt.length > 52 ? `${txt.slice(0, 49)}...` : txt;
+  }
+
   /** Probes Python server /api/env (Kaggle/Colab/Local) + WebGL/WebGPU + navigator.storage. */
   async function scanCloudAndBrowserEnvironment() {
     let totalCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
@@ -1062,7 +1073,7 @@
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         if (dbg) {
           const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
-          if (renderer) gpu.name = String(renderer).slice(0, 48);
+          if (renderer) gpu.name = extractCleanGpuName(renderer);
         }
       }
     } catch (_) {}
@@ -3164,8 +3175,12 @@
     const wrap = chatbotCanvas.parentElement;
     if (!wrap) return;
     const rect = wrap.getBoundingClientRect();
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
     if (rect.width <= 0 || rect.height <= 0) return;
-    animEngine.resize('chatbot', rect.width, rect.height);
+    chatbotCanvas.style.width = `${width}px`;
+    chatbotCanvas.style.height = `${height}px`;
+    animEngine.resize('chatbot', width, height);
   }
 
   /** Renders or syncs Word Animation to the dedicated Animation CPU Core. */
@@ -3241,8 +3256,10 @@
       return;
     }
     const rect = stage.getBoundingClientRect();
-    const width = Math.max(1, Math.round(rect.width));
-    const height = Math.max(1, Math.round(rect.height));
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
 
     animEngine.resize('nn', width, height);
     computeLayout(width, height);
