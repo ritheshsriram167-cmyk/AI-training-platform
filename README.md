@@ -22,15 +22,48 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
 Run this single self-healing cell in a Kaggle Notebook (with **Internet = ON** in Kaggle Settings) to clone the repository, check for `server.py`, continuously auto-update from GitHub **every 10 minutes** (restarting `server.py` automatically if updated and repairing the tunnel if needed), scan CPU/GPU/VRAM/storage, and output your live clickable HTTPS URL:
 
 ```python
-import os, re, shutil, subprocess, sys, threading, time, urllib.request
+import os, re, shutil, socket, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from IPython.display import HTML, display
 
 REPO_URL = "https://github.com/ritheshsriram167-cmyk/AI-training-platform.git"
 BRANCH = "main"
 WORKDIR = "/kaggle/working/ai-platform" if os.path.exists("/kaggle/working") else "./ai-platform"
-PORT = 8765
 UPDATE_INTERVAL_SEC = 600  # 10 minutes
+
+# 0. Clean up any server, tunnel, waiter, or supervisor from a previous cell run (prevents Errno 98)
+prev_cleanup = globals().get("_AI_PLATFORM_CLEANUP")
+if callable(prev_cleanup):
+    try:
+        prev_cleanup()
+    except Exception:
+        pass
+
+for pattern in ("server.py", "cloudflared"):
+    try:
+        subprocess.run(["pkill", "-f", pattern], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+time.sleep(0.5)
+
+def _pick_open_port(preferred=8765, max_tries=35):
+    for p in range(preferred, preferred + max_tries):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", p))
+            return p
+        except OSError:
+            continue
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+    raise RuntimeError(f"No open TCP port found in range {preferred}-{preferred + max_tries - 1}")
+
+PORT = _pick_open_port(8765)
 
 # 1. Clone or sync repository cleanly without crashing on empty/README-only remote
 if os.path.exists(os.path.join(WORKDIR, ".git")):
@@ -43,7 +76,7 @@ else:
 
 os.chdir(WORKDIR)
 
-# 2. Download cloudflared binary for HTTPS tunnel over localhost:8765
+# 2. Download cloudflared binary for HTTPS tunnel over localhost:{PORT}
 cf_bin = os.path.join(WORKDIR, "cloudflared")
 if not os.path.exists(cf_bin):
     urllib.request.urlretrieve(
@@ -52,8 +85,11 @@ if not os.path.exists(cf_bin):
     )
     os.chmod(cf_bin, 0o755)
 
+class _ReusableWaitServer(HTTPServer):
+    allow_reuse_address = True
+
 def _ensure_fallback_waiter():
-    """Temporary fallback page on port 8765 if GitHub hasn't received the full repo push yet."""
+    """Temporary fallback page on PORT if GitHub hasn't received the full repo push yet."""
     class _WaitHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             files = ", ".join(sorted(os.listdir(WORKDIR)))
@@ -71,21 +107,46 @@ def _ensure_fallback_waiter():
             self.wfile.write(html)
         def log_message(self, *args):
             pass
-    srv = HTTPServer(("0.0.0.0", PORT), _WaitHandler)
+    srv = _ReusableWaitServer(("0.0.0.0", PORT), _WaitHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 # 3. Start either full server.py (with hardware scan & 10-min updater) or temporary waiting page
-server_state = {"proc": None, "wait_srv": None}
+stop_event = threading.Event()
+server_state = {"proc": None, "wait_srv": None, "tunnel": None}
+
+def _stop_waiter():
+    srv = server_state.get("wait_srv")
+    if srv:
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass
+        server_state["wait_srv"] = None
+        time.sleep(0.3)
+
+def _cleanup_all():
+    stop_event.set()
+    _stop_waiter()
+    for key in ("proc", "tunnel"):
+        p = server_state.get(key)
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=3)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        server_state[key] = None
+
+globals()["_AI_PLATFORM_CLEANUP"] = _cleanup_all
 
 def _start_platform_server():
     if os.path.exists(os.path.join(WORKDIR, "server.py")):
-        if server_state["wait_srv"]:
-            try:
-                server_state["wait_srv"].shutdown()
-            except Exception:
-                pass
-            server_state["wait_srv"] = None
+        _stop_waiter()
         subprocess.run([sys.executable, "server.py", "--scan-only"], check=False)
         server_state["proc"] = subprocess.Popen(
             [sys.executable, "server.py", "--host", "0.0.0.0", "--port", str(PORT), "--auto-update", str(UPDATE_INTERVAL_SEC)]
@@ -101,7 +162,7 @@ def _start_platform_server():
 _start_platform_server()
 time.sleep(1.5)
 
-# 4. Launch Cloudflare Tunnel onto localhost:8765 (keeps tunnel running even across server.py restarts)
+# 4. Launch Cloudflare Tunnel onto localhost:{PORT} (keeps tunnel running even across server.py restarts)
 tunnel = subprocess.Popen(
     [cf_bin, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{PORT}"],
     stdout=subprocess.PIPE,
@@ -109,6 +170,7 @@ tunnel = subprocess.Popen(
     text=True,
     bufsize=1,
 )
+server_state["tunnel"] = tunnel
 url_box = {"url": None}
 ready_ev = threading.Event()
 
@@ -124,9 +186,10 @@ ready_ev.wait(timeout=30)
 
 # 5. Background 10-minute GitHub Auto-Updater & Self-Healing Supervisor (checks every 30s until server.py exists, then every 10 minutes)
 def _supervisor_loop():
-    while True:
+    while not stop_event.is_set():
         wait_sec = UPDATE_INTERVAL_SEC if os.path.exists(os.path.join(WORKDIR, "server.py")) else 30
-        time.sleep(wait_sec)
+        if stop_event.wait(timeout=wait_sec):
+            break
         try:
             subprocess.run(["git", "-C", WORKDIR, "fetch", "origin", "--quiet"], check=False)
             cur = subprocess.check_output(["git", "-C", WORKDIR, "rev-parse", "HEAD"], text=True).strip()
@@ -151,7 +214,7 @@ threading.Thread(target=_supervisor_loop, daemon=True).start()
 
 if url_box["url"]:
     u = url_box["url"]
-    print("Platform Live URL:", u)
+    print(f"Platform Live URL (port {PORT}):", u)
     print("Authorized JavaScript origin (no trailing /):", u)
     display(HTML(f'<h3>AI Training Platform Live: <a href="{u}" target="_blank">{u}</a></h3>'))
 else:
