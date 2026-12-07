@@ -384,7 +384,16 @@
             prompt: options.prompt ?? 'select_account',
             callback: (resp) => {
               if (!resp || resp.error) {
-                reject(new Error(resp?.error_description || resp?.error || 'Google authentication cancelled'));
+                const errCode = String(resp?.error || '');
+                if (errCode === 'access_denied') {
+                  reject(
+                    new Error(
+                      'Error 403 (access_denied): Your Google Cloud OAuth app is in "Testing" mode. Add your Gmail under Audience → Test users (https://console.cloud.google.com/auth/audience) or click Publish App.'
+                    )
+                  );
+                  return;
+                }
+                reject(new Error(resp?.error_description || errCode || 'Google authentication cancelled'));
                 return;
               }
               resolve(resp);
@@ -393,7 +402,7 @@
               reject(new Error(err?.message || 'Google authentication popup error or blocked'));
             },
           });
-          client.requestAccessToken({ prompt: options.prompt ?? '' });
+          client.requestAccessToken({ prompt: options.prompt ?? 'select_account' });
         } catch (err) {
           reject(err);
         }
