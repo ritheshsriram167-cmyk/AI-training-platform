@@ -22,23 +22,42 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
 Run this in a Kaggle Notebook code cell (enable GPU / Internet in Kaggle Notebook Settings):
 
 ```python
-!git clone <YOUR_GITHUB_REPO_URL> ai-platform
+!git clone https://github.com/ritheshsriram167-cmyk/AI-training-platform.git ai-platform
 %cd ai-platform
 !python server.py --scan-only
 ```
 
-Launch the background server & expose a public/local URL (using Kaggle Notebook proxy or Cloudflare Quick Tunnel):
+Launch the background server & expose an HTTPS Kaggle URL (required for Google OAuth popup + browser access from anywhere):
 
 ```python
-import subprocess, time
-from IPython.display import HTML, display
+import subprocess, time, re, urllib.request, os
 
+# 1. Start the zero-dependency AI platform server
 subprocess.Popen(["python", "server.py", "--host", "0.0.0.0", "--port", "8765"])
-time.sleep(2)
-print("Local Kaggle server running on http://localhost:8765")
-```
+time.sleep(1.5)
 
-For external browser access with Google OAuth support on Kaggle/Colab, expose port `8765` over HTTPS (e.g. Cloudflare Tunnel `cloudflared tunnel --url http://localhost:8765` or ngrok) and add that `https://...` origin to your Google OAuth **Authorized JavaScript origins**.
+# 2. Download cloudflared binary for instant free HTTPS tunnel (zero account required)
+if not os.path.exists("cloudflared"):
+    urllib.request.urlretrieve(
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+        "cloudflared",
+    )
+    os.chmod("cloudflared", 0o755)
+
+tunnel = subprocess.Popen(
+    ["./cloudflared", "tunnel", "--url", "http://localhost:8765"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+)
+for _ in range(40):
+    line = tunnel.stdout.readline()
+    m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+    if m:
+        print("Public HTTPS URL:", m.group(0))
+        print("Add this URL to Google Cloud Console -> Authorized JavaScript origins if using OAuth.")
+        break
+```
 
 ---
 
