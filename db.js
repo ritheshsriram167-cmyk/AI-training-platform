@@ -808,7 +808,7 @@
             doneReject(out);
           },
         });
-        client.requestAccessToken({ prompt: 'consent select_account' });
+        client.requestAccessToken({ prompt: 'consent' });
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -826,7 +826,7 @@
       redirect_uri: redirectUri,
       response_type: 'token',
       scope: scopes,
-      prompt: 'consent select_account',
+      prompt: 'consent',
       include_granted_scopes: 'true',
       state,
     });

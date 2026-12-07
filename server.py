@@ -1012,7 +1012,7 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                     "response_type": "code",
                     "scope": scope,
                     "access_type": "offline",
-                    "prompt": "consent select_account",
+                    "prompt": "consent",
                     "include_granted_scopes": "true",
                     "state": state_val,
                 })
@@ -1022,7 +1022,7 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                     "redirect_uri": redirect_uri,
                     "response_type": "token",
                     "scope": scope,
-                    "prompt": "consent select_account",
+                    "prompt": "consent",
                     "include_granted_scopes": "true",
                     "state": state_val,
                 })
