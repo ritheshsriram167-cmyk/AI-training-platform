@@ -396,7 +396,14 @@
     }
     const items = [];
     let pageToken = '';
+    const seenPageTokens = new Set();
+    let pageCount = 0;
     do {
+      if (pageToken) {
+        if (seenPageTokens.has(pageToken) || pageCount >= 250) break;
+        seenPageTokens.add(pageToken);
+      }
+      pageCount += 1;
       const params = new URLSearchParams({
         q: qParts.join(' and '),
         fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime)',
@@ -518,8 +525,11 @@
     const fetchFn = getFetchFn();
     if (!fetchFn) throw new Error('Fetch API unavailable');
 
+    const bodyBytes =
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(jsonBody).length : jsonBody.length;
+
     // Use Drive Resumable Upload for >4 MB models/corpora so Unlimited MB saves never hit 5 MB multipart limit
-    if (jsonBody.length > 4 * 1024 * 1024 && !customTransport) {
+    if (bodyBytes > 4 * 1024 * 1024 && !customTransport) {
       const initUrl = existingId
         ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=resumable&fields=id,name,modifiedTime`
         : `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,modifiedTime`;
@@ -529,6 +539,7 @@
           ...validateAuthHeader(),
           'Content-Type': 'application/json; charset=UTF-8',
           'X-Upload-Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Length': String(bodyBytes),
         },
         body: JSON.stringify(metadata),
       });
@@ -571,9 +582,14 @@
       ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,name,modifiedTime`
       : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,modifiedTime`;
 
+    const multipartBytes =
+      typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(multipartBody).length
+        : multipartBody.length;
+
     const res = await fetchFn(url, {
       method: existingId ? 'PATCH' : 'POST',
-      keepalive: Boolean(options.keepalive && multipartBody.length < 60000),
+      keepalive: Boolean(options.keepalive && multipartBytes < 60000),
       headers: {
         ...validateAuthHeader(),
         'Content-Type': `multipart/related; boundary=${boundary}`,
@@ -623,11 +639,13 @@
     }
 
     try {
-      // Make USERINFO_URL non-fatal so drive.file-only scopes succeed cleanly via Drive /about
-      const [profile, about] = await Promise.all([
-        driveJsonFetch(USERINFO_URL).catch(() => null),
-        driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`),
-      ]);
+      // Fetch Drive /about first (authorized by drive.file); only query USERINFO_URL when email is missing & scoped
+      const about = await driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`);
+      let profile = null;
+      const scopeLower = String(tokenRes.scope || '').toLowerCase();
+      if (!about?.user?.emailAddress && (scopeLower.includes('userinfo') || scopeLower.includes('openid'))) {
+        profile = await driveJsonFetch(USERINFO_URL).catch(() => null);
+      }
 
       currentUser = {
         email: profile?.email || about?.user?.emailAddress || 'google-drive-user',

@@ -323,11 +323,12 @@
         const next = new Array(wMat.length);
 
         for (let j = 0; j < wMat.length; j++) {
-          let sum = bVec[j];
+          let sum = Number(bVec[j]) || 0;
           const row = wMat[j];
           for (let i = 0; i < prev.length; i++) {
             sum += row[i] * prev[i];
           }
+          if (!Number.isFinite(sum)) sum = 0;
           next[j] = isOutput ? sigmoid(sum) : tanhAct(sum);
         }
         activations.push(next);
@@ -358,7 +359,8 @@
       let mse = 0;
 
       for (let j = 0; j < outAct.length; j++) {
-        const target = Number(targetVector[j]) ?? 0;
+        const rawT = Number(targetVector?.[j]);
+        const target = Number.isFinite(rawT) ? rawT : 0;
         const err = outAct[j] - target;
         mse += err * err;
         outDelta[j] = err;
@@ -479,7 +481,8 @@
         let mse = 0;
 
         for (let j = 0; j < outAct.length; j++) {
-          const target = Number(pair.targetVec[j]) ?? 0;
+          const rawT = Number(pair.targetVec?.[j]);
+          const target = Number.isFinite(rawT) ? rawT : 0;
           const err = outAct[j] - target;
           mse += err * err;
           outDelta[j] = err;
@@ -1501,7 +1504,9 @@
 
       let sampleMse = 0;
       for (let j = 0; j < out.length; j++) {
-        const err = out[j] - (Number(p.targetVec[j]) ?? 0);
+        const rawT = Number(p.targetVec?.[j]);
+        const target = Number.isFinite(rawT) ? rawT : 0;
+        const err = out[j] - target;
         sampleMse += err * err;
       }
       totalMse += sampleMse / Math.max(1, out.length);

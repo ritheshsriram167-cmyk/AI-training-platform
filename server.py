@@ -382,9 +382,35 @@ def scan_environment():
     }
 
 
+def resolve_git_binary():
+    which_git = shutil.which("git")
+    if which_git:
+        return which_git
+    if os.name == "nt":
+        import glob
+        patterns = [
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "GitHubDesktop", "app-*", "resources", "app", "git", "cmd", "git.exe"),
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files (x86)\Git\cmd\git.exe",
+        ]
+        for pat in patterns:
+            matches = sorted(glob.glob(pat))
+            if matches and os.path.isfile(matches[-1]):
+                return matches[-1]
+    return None
+
+
 def _run_git(args, timeout=15):
+    git_bin = resolve_git_binary()
+    if not git_bin:
+        return subprocess.CompletedProcess(
+            args=["git", "-C", APP_DIR, *args],
+            returncode=127,
+            stdout="",
+            stderr="git executable not found on PATH",
+        )
     return subprocess.run(
-        ["git", "-C", APP_DIR, *args],
+        [git_bin, "-C", APP_DIR, *args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -457,6 +483,7 @@ def start_repo_auto_updater(interval_seconds=600, server_restart_cb=None):
                 if res.get("updated") and "server.py" in res.get("changed", []) and server_restart_cb:
                     print("[Updater] server.py changed upstream — triggering clean server reload.")
                     server_restart_cb()
+                    break
             except Exception as exc:
                 ACTIVE_UPDATER_INFO["lastError"] = str(exc)[:180]
 
@@ -539,7 +566,7 @@ _OAUTH_SESSION_FILE = os.path.join(os.path.expanduser("~"), ".neural_platform_oa
 _OAUTH_PENDING_FILE = os.path.join(os.path.expanduser("~"), ".neural_platform_oauth_pending.json")
 
 _OAUTH_STATE = {
-    "lock": threading.Lock(),
+    "lock": threading.RLock(),
     "pending_auth": {},
     "pending_results": {},
     "session": None,

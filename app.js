@@ -458,7 +458,7 @@
         if (ok) entry.resolve(result);
         else entry.reject(new Error(error || 'Worker task error'));
       };
-      w.onerror = () => {
+      const handleWorkerFailure = () => {
         const idx = workers.indexOf(w);
         if (idx !== -1) workers.splice(idx, 1);
         try {
@@ -475,6 +475,8 @@
         workerCount = workers.length;
         notifyLaneActivity();
       };
+      w.onerror = handleWorkerFailure;
+      w.onmessageerror = handleWorkerFailure;
       return w;
     }
 
@@ -2222,11 +2224,15 @@
     syncUIFromProject(proj);
     persistProject(proj, true);
 
-    ensureEncodedPairsAsync(proj).then(() => {
-      if (getActiveProject()?.id === proj.id) {
-        renderProjectSizePanel(proj);
-      }
-    });
+    ensureEncodedPairsAsync(proj)
+      .then(() => {
+        if (getActiveProject()?.id === proj.id) {
+          renderProjectSizePanel(proj);
+        }
+      })
+      .catch((err) => {
+        console.warn('Dataset pre-encoding warning:', err);
+      });
     scrollSidebarDownToDataset();
   }
 
@@ -4462,7 +4468,7 @@
       });
     }
 
-    const lastRow = rows[rows.length - 1];
+    const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
     const lastExpectedVec = lastRow?.expectedRaw
       ? roundVec(
           encodeTextToVector(lastRow.expectedRaw, proj.outputCount, { isTarget: true }).vector,
@@ -4470,18 +4476,21 @@
         )
       : null;
     showPredictionResult({
-      modeLabel: 'Testing Complete',
-      predictedLabel:
-        rows.length > 1
+      modeLabel: anim.workerError ? 'Testing Warning' : 'Testing Complete',
+      predictedLabel: anim.workerError
+        ? `Validation fallback error: ${anim.workerError}`
+        : rows.length > 1
           ? `Validated ${passed} / ${rows.length} correct`
-          : lastRow.predictedLabel,
-      rawVector: lastRow.rawVector,
+          : lastRow
+            ? lastRow.predictedLabel
+            : 'No validation samples available',
+      rawVector: lastRow?.rawVector || roundVec(new Array(proj.outputCount).fill(0), 3),
       expectedVector: lastExpectedVec,
       inputRaw: lastRow?.inputRaw || '',
       expectedRaw: lastRow?.expectedRaw || '',
-      hasExpected: true,
-      isCorrect: rows.length > 1 ? passed === rows.length : lastRow.isCorrect,
-      note: 'Entered Testing Area',
+      hasExpected: Boolean(lastRow),
+      isCorrect: rows.length > 1 ? passed === rows.length : lastRow ? lastRow.isCorrect : null,
+      note: anim.workerError ? 'Returned cleanly to Testing Area' : 'Entered Testing Area',
     });
 
     renderValidationReport(proj);
@@ -5348,7 +5357,12 @@
 
     // Auto-segment raw textarea content if no segments yet
     if (proj.chatbotSegments.length === 0 && cbRawTextInput && cbRawTextInput.value.trim()) {
-      await segmentAndAttachRawTextToChatbot(proj, 'Raw Text Input', cbRawTextInput.value.trim(), false);
+      try {
+        await segmentAndAttachRawTextToChatbot(proj, 'Raw Text Input', cbRawTextInput.value.trim(), false);
+      } catch (err) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = err?.message || 'Could not segment raw text.';
+        return;
+      }
     }
 
     if (proj.chatbotSegments.length === 0) {
@@ -5578,23 +5592,25 @@
     }
 
     setActionButtonsDisabled(true);
-    const allPairs = await ensureEncodedPairsAsync(proj);
-    if (allPairs.length === 0) {
-      setActionButtonsDisabled(false);
-      showPredictionResult(
-        {
-          modeLabel: 'Training',
-          predictedLabel: 'Enter Input and Expected Output (or upload JSON/CSV)',
-          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
-          hasExpected: false,
-          isCorrect: null,
-        },
-        false
-      );
-      return;
-    }
+    let allPairs = [];
+    try {
+      allPairs = await ensureEncodedPairsAsync(proj);
+      if (allPairs.length === 0) {
+        setActionButtonsDisabled(false);
+        showPredictionResult(
+          {
+            modeLabel: 'Training',
+            predictedLabel: 'Enter Input and Expected Output (or upload JSON/CSV)',
+            rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+            hasExpected: false,
+            isCorrect: null,
+          },
+          false
+        );
+        return;
+      }
 
-    proj.inTestingArea = false;
+      proj.inTestingArea = false;
     proj.validationReport = null;
     proj.trainingStatus = 'running';
     renderValidationReport(proj);
@@ -5708,13 +5724,19 @@
           : 'Forward pass'
     );
 
-    updateComputePanelUI(
-      isBatched
-        ? `Training ${total} items (batch ${batchSize}) on ${computePool.activeWorkerCount} CPU Workers · Anim 60fps`
-        : `Training ${total} items 1-by-1 on CPU Worker · Anim 60fps`
-    );
+      updateComputePanelUI(
+        isBatched
+          ? `Training ${total} items (batch ${batchSize}) on ${computePool.activeWorkerCount} CPU Workers · Anim 60fps`
+          : `Training ${total} items 1-by-1 on CPU Worker · Anim 60fps`
+      );
 
-    requestAnimationFrame(runAnimationLoop);
+      requestAnimationFrame(runAnimationLoop);
+    } catch (err) {
+      state.anim = null;
+      proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
+      setActionButtonsDisabled(false);
+      updateComputePanelUI(err?.message || 'Training initialization error');
+    }
   }
 
   /** Runs a single live epoch for the Auto-Adjust Segment workflow across background CPU workers. */
@@ -5867,26 +5889,27 @@
     if (!proj || !proj.network || state.anim) return;
 
     setActionButtonsDisabled(true);
-    const allPairs = await ensureEncodedPairsAsync(proj);
-    if (allPairs.length === 0) {
-      setActionButtonsDisabled(false);
-      if (segmentAdjustNote) {
-        segmentAdjustNote.textContent = 'Upload JSON/CSV or enter Input & Expected Output first';
+    try {
+      const allPairs = await ensureEncodedPairsAsync(proj);
+      if (allPairs.length === 0) {
+        setActionButtonsDisabled(false);
+        if (segmentAdjustNote) {
+          segmentAdjustNote.textContent = 'Upload JSON/CSV or enter Input & Expected Output first';
+        }
+        showPredictionResult(
+          {
+            modeLabel: 'Auto-Adjust Segment',
+            predictedLabel: 'Upload JSON/CSV or enter Input and Output first',
+            rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+            hasExpected: false,
+            isCorrect: null,
+          },
+          false
+        );
+        return;
       }
-      showPredictionResult(
-        {
-          modeLabel: 'Auto-Adjust Segment',
-          predictedLabel: 'Upload JSON/CSV or enter Input and Output first',
-          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
-          hasExpected: false,
-          isCorrect: null,
-        },
-        false
-      );
-      return;
-    }
 
-    const { trainPairs, valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+      const { trainPairs, valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
     const queue = trainPairs.length > 0 ? trainPairs : allPairs;
     const valQueue = valPairs.length > 0 ? valPairs : allPairs;
 
@@ -5992,9 +6015,17 @@
     updateComputePanelUI(
       `Auto-Adjust: [${adj.prevLayerSizes.join('-')}] → [${adj.nextLayerSizes.join('-')}] · ${totalEpochs} Epochs`
     );
-    drawNetwork();
-    persistProject(proj, true);
-    requestAnimationFrame(runAnimationLoop);
+      drawNetwork();
+      persistProject(proj, true);
+      requestAnimationFrame(runAnimationLoop);
+    } catch (err) {
+      state.anim = null;
+      proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
+      setActionButtonsDisabled(false);
+      if (segmentAdjustNote) {
+        segmentAdjustNote.textContent = err?.message || 'Auto-adjust initialization failed';
+      }
+    }
   }
 
   // New Project Modal Logic
@@ -6376,19 +6407,19 @@
   // Top Bar Controls (Unlimited MB Model Sizing Enabled)
   inputNeuronsEl.addEventListener('input', () => {
     const proj = getActiveProject();
-    if (!proj || state.anim) return;
+    if (!proj || isChatbotProject(proj) || !proj.network || state.anim) return;
     const nextVal = clampInt(inputNeuronsEl.value, 1, 1024, proj.inputCount);
     proj.inputCount = nextVal;
     rebuildActiveNetwork();
   });
   inputNeuronsEl.addEventListener('blur', () => {
     const proj = getActiveProject();
-    if (proj) inputNeuronsEl.value = String(proj.inputCount);
+    if (proj && !isChatbotProject(proj)) inputNeuronsEl.value = String(proj.inputCount);
   });
 
   hiddenLayersEl.addEventListener('input', () => {
     const proj = getActiveProject();
-    if (!proj || state.anim) return;
+    if (!proj || isChatbotProject(proj) || !proj.network || state.anim) return;
     const nextVal = clampInt(hiddenLayersEl.value, 0, 16, proj.hiddenLayerCount);
     proj.hiddenLayerCount = nextVal;
     for (let i = 0; i < nextVal; i++) {
@@ -6399,19 +6430,19 @@
   });
   hiddenLayersEl.addEventListener('blur', () => {
     const proj = getActiveProject();
-    if (proj) hiddenLayersEl.value = String(proj.hiddenLayerCount);
+    if (proj && !isChatbotProject(proj)) hiddenLayersEl.value = String(proj.hiddenLayerCount);
   });
 
   outputNeuronsEl.addEventListener('input', () => {
     const proj = getActiveProject();
-    if (!proj || state.anim) return;
+    if (!proj || isChatbotProject(proj) || !proj.network || state.anim) return;
     const nextVal = clampInt(outputNeuronsEl.value, 1, 1024, proj.outputCount);
     proj.outputCount = nextVal;
     rebuildActiveNetwork();
   });
   outputNeuronsEl.addEventListener('blur', () => {
     const proj = getActiveProject();
-    if (proj) outputNeuronsEl.value = String(proj.outputCount);
+    if (proj && !isChatbotProject(proj)) outputNeuronsEl.value = String(proj.outputCount);
   });
 
   toggleWeightsBtn.addEventListener('click', () => {
@@ -6477,7 +6508,7 @@
 
   precisionBitsSelect.addEventListener('change', () => {
     const proj = getActiveProject();
-    if (!proj || state.anim) return;
+    if (!proj || !proj.network || state.anim) return;
     const nextBits = Number(precisionBitsSelect.value) || 16;
     const prevStats = computeNetworkStorageStats(
       proj.network,
@@ -6548,7 +6579,7 @@
 
   validationToleranceSelect.addEventListener('change', async () => {
     const proj = getActiveProject();
-    if (!proj || state.anim) return;
+    if (!proj || !proj.network || state.anim) return;
     proj.tolerance = validationToleranceSelect.value;
     if (proj.validationReport && proj.hasTrained) {
       const allPairs = await ensureEncodedPairsAsync(proj);
@@ -6603,19 +6634,25 @@
     const proj = getActiveProject();
     if (!proj || !proj.network || state.anim) return;
     setActionButtonsDisabled(true);
-    const allPairs = await ensureEncodedPairsAsync(proj);
-    if (allPairs.length === 0) {
+    try {
+      const allPairs = await ensureEncodedPairsAsync(proj);
+      if (allPairs.length === 0) {
+        setActionButtonsDisabled(false);
+        return;
+      }
+
+      const { valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+      const targetPairs = valPairs.length > 0 ? valPairs : allPairs;
+      const priorMem = encodeLearnedMemoryPairs(proj, null, 120);
+      const fullVocab = priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs;
+
+      startValidationSequence(proj, targetPairs, fullVocab);
+      requestAnimationFrame(runAnimationLoop);
+    } catch (err) {
+      state.anim = null;
       setActionButtonsDisabled(false);
-      return;
+      updateComputePanelUI(err?.message || 'Validation failed to start');
     }
-
-    const { valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
-    const targetPairs = valPairs.length > 0 ? valPairs : allPairs;
-    const priorMem = encodeLearnedMemoryPairs(proj, null, 120);
-    const fullVocab = priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs;
-
-    startValidationSequence(proj, targetPairs, fullVocab);
-    requestAnimationFrame(runAnimationLoop);
   });
 
   imageUploadInput.addEventListener('change', (e) => {
@@ -6624,8 +6661,16 @@
     if (!file || !proj) return;
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      if (imageStatusEl) imageStatusEl.textContent = 'Could not read selected image file.';
+      imageUploadInput.value = '';
+    };
     reader.onload = () => {
       const img = new Image();
+      img.onerror = () => {
+        if (imageStatusEl) imageStatusEl.textContent = 'Unsupported or corrupt image file.';
+        imageUploadInput.value = '';
+      };
       img.onload = () => {
         const count = proj.inputCount;
         const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
@@ -6675,6 +6720,7 @@
         }
         updateNumbersPreview();
         persistProject(proj, true);
+        imageUploadInput.value = '';
       };
       img.src = String(reader.result || '');
     };
@@ -6699,6 +6745,10 @@
 
     fileStatusEl.textContent = `Processing ${file.name} in background worker...`;
     const reader = new FileReader();
+    reader.onerror = () => {
+      fileStatusEl.textContent = 'Could not read uploaded dataset file.';
+      fileUploadInput.value = '';
+    };
     reader.onload = async () => {
       try {
         const content = String(reader.result || '');
@@ -6768,10 +6818,12 @@
 
         state.driveDirtyFiles.add(fileRecord.id);
         state.savedFiles.unshift(fileRecord);
-        attachSavedFileToActiveProject(fileRecord);
+        await attachSavedFileToActiveProject(fileRecord);
         renderDriveStorageDashboardUI();
       } catch (err) {
         fileStatusEl.textContent = err.message || 'Could not parse file.';
+      } finally {
+        fileUploadInput.value = '';
       }
     };
     reader.readAsText(file);
@@ -6822,6 +6874,10 @@
       const file = e.target.files && e.target.files[0];
       if (!file || !proj || !isChatbotProject(proj)) return;
       const reader = new FileReader();
+      reader.onerror = () => {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = 'Could not read text file.';
+        cbFileUploadInput.value = '';
+      };
       reader.onload = async () => {
         try {
           const content = String(reader.result || '');
@@ -6880,7 +6936,11 @@
         if (cbFileStatusEl) cbFileStatusEl.textContent = 'Paste some text first.';
         return;
       }
-      await segmentAndAttachRawTextToChatbot(proj, 'Pasted Raw Text', raw, false);
+      try {
+        await segmentAndAttachRawTextToChatbot(proj, 'Pasted Raw Text', raw, false);
+      } catch (err) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = err?.message || 'Could not segment raw text.';
+      }
     });
   }
 
@@ -6890,12 +6950,16 @@
       if (!proj || !isChatbotProject(proj) || state.anim) return;
       proj.chatbotSegmentMode = cbSegmentModeSelect.value || 'sentences';
       if (proj.chatbotRawText && proj.chatbotRawText.trim()) {
-        await segmentAndAttachRawTextToChatbot(
-          proj,
-          proj.uploadedFileName || 'Raw Text',
-          proj.chatbotRawText,
-          false
-        );
+        try {
+          await segmentAndAttachRawTextToChatbot(
+            proj,
+            proj.uploadedFileName || 'Raw Text',
+            proj.chatbotRawText,
+            false
+          );
+        } catch (err) {
+          if (cbFileStatusEl) cbFileStatusEl.textContent = err?.message || 'Could not re-segment text.';
+        }
       } else {
         persistProject(proj, true);
       }
@@ -7141,23 +7205,38 @@
     }
 
     setActionButtonsDisabled(true);
-    const testInputVec = encodeTextToVector(manualIn, proj.inputCount, { isTarget: false }).vector;
-    const allPairs = await ensureEncodedPairsAsync(proj);
-    const priorMem = encodeLearnedMemoryPairs(proj, null, 80);
-    const vocab = deduplicateVocab(priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs);
-    const numWeightLayers = proj.network.layerSizes.length - 1;
+    try {
+      const testInputVec = encodeTextToVector(manualIn, proj.inputCount, { isTarget: false }).vector;
+      const allPairs = await ensureEncodedPairsAsync(proj);
+      const priorMem = encodeLearnedMemoryPairs(proj, null, 80);
+      const vocab = deduplicateVocab(priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs);
+      const numWeightLayers = proj.network.layerSizes.length - 1;
 
-    state.anim = {
-      type: 'test',
-      mode: 'interactive',
-      phase: 'forward',
-      startTime: performance.now(),
-      forwardDur: Math.max(450, numWeightLayers * 360),
-      testInputVec,
-      expectedRaw,
-      vocab,
-    };
-    requestAnimationFrame(runAnimationLoop);
+      state.anim = {
+        type: 'test',
+        mode: 'interactive',
+        phase: 'forward',
+        startTime: performance.now(),
+        forwardDur: Math.max(450, numWeightLayers * 360),
+        testInputVec,
+        expectedRaw,
+        vocab,
+      };
+      requestAnimationFrame(runAnimationLoop);
+    } catch (err) {
+      state.anim = null;
+      setActionButtonsDisabled(false);
+      showPredictionResult(
+        {
+          modeLabel: 'Test Error',
+          predictedLabel: err?.message || 'Could not evaluate test input',
+          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+          hasExpected: false,
+          isCorrect: null,
+        },
+        false
+      );
+    }
   });
 
   canvas.addEventListener('mousemove', (e) => {
