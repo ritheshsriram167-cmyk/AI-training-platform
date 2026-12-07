@@ -442,28 +442,44 @@
       return { totalBusy: trainBusy + offloadBusy, trainBusy, offloadBusy };
     }
 
+    function createOneWorker(wIdx) {
+      const w = new Worker('compute-worker.js');
+      w.onmessage = (ev) => {
+        const { id, ok, result, error } = ev.data || {};
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        busyWorkers.delete(entry.workerIdx);
+        notifyLaneActivity();
+        if (ok) entry.resolve(result);
+        else entry.reject(new Error(error || 'Worker task error'));
+      };
+      w.onerror = () => {
+        const idx = workers.indexOf(w);
+        if (idx !== -1) workers.splice(idx, 1);
+        try {
+          w.terminate();
+        } catch (_) {}
+        for (const [id, entry] of pending) {
+          if (entry.workerRef === w) {
+            pending.delete(id);
+            busyWorkers.delete(entry.workerIdx);
+            entry.reject(new Error('Worker fallback activated'));
+          }
+        }
+        workerAvailable = workers.length > 0;
+        workerCount = workers.length;
+        notifyLaneActivity();
+      };
+      return w;
+    }
+
     function initWorkers() {
       if (typeof Worker === 'undefined') return false;
       try {
         workerCount = Math.max(1, alloc.trainingCores || 1);
         for (let i = 0; i < workerCount; i++) {
-          const w = new Worker('compute-worker.js');
-          w.onmessage = (ev) => {
-            const { id, ok, result, error } = ev.data || {};
-            const entry = pending.get(id);
-            if (!entry) return;
-            pending.delete(id);
-            busyWorkers.delete(entry.workerIdx);
-            notifyLaneActivity();
-            if (ok) entry.resolve(result);
-            else entry.reject(new Error(error || 'Worker task error'));
-          };
-          w.onerror = () => {
-            if (workerAvailable) {
-              terminateAll();
-            }
-          };
-          workers.push(w);
+          workers.push(createOneWorker(i));
         }
         workerAvailable = workers.length > 0;
         return workerAvailable;
@@ -481,6 +497,7 @@
       }
       workers = [];
       workerAvailable = false;
+      workerCount = 0;
       busyWorkers.clear();
       notifyLaneActivity();
       for (const [, entry] of pending) {
@@ -492,10 +509,24 @@
     function resizeAllocation(newAllocation) {
       alloc = newAllocation;
       const desired = Math.max(1, newAllocation.trainingCores || 1);
-      if (desired !== workerCount && pending.size === 0) {
-        terminateAll();
-        initWorkers();
-      }
+      if (desired === workers.length) return;
+      if (typeof Worker === 'undefined') return;
+      try {
+        while (workers.length < desired) {
+          workers.push(createOneWorker(workers.length));
+        }
+        while (workers.length > desired && pending.size === 0) {
+          const removed = workers.pop();
+          if (removed) {
+            try {
+              removed.terminate();
+            } catch (_) {}
+          }
+        }
+        workerCount = workers.length;
+        workerAvailable = workers.length > 0;
+        notifyLaneActivity();
+      } catch (_) {}
     }
 
     initWorkers();
@@ -801,7 +832,7 @@
       notifyLaneActivity();
 
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, workerIdx: wIdx, task });
+        pending.set(id, { resolve, reject, workerIdx: wIdx, workerRef: worker, task });
         try {
           worker.postMessage({ id, task, payload: { ...payload, workerId: wIdx } });
         } catch (_) {

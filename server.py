@@ -681,6 +681,11 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        # Ignore benign client disconnects/aborted worker fetches cleanly
+        pass
 
 
 def start_background(host="0.0.0.0", port=8765):
