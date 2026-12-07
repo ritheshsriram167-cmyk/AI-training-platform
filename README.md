@@ -11,52 +11,78 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
 - **Cloud / Kaggle Hardware Environment Scanner**:
   - Scans CPU cores, GPU / CUDA VRAM (via `nvidia-smi` / `torch.cuda` / WebGPU & WebGL fallback), and disk/Drive storage.
   - Strictly partitions CPU lanes into **2 Dedicated Animation Cores** (`OffscreenCanvas` 60fps HiDPI), **Offload & Drive Sync Cores**, and **Remaining Training Workers**.
-- **Personal Google Drive Database (Zero Custom Backend)**:
-  - One-click **Connect with Google** OAuth 2.0 authentication (Google Identity Services + Drive API v3).
-  - Creates and syncs a private `NeuralPlatform_DB/` folder (`projects/`, `datasets/`, `logs/`) directly in your Google Drive, updating **status logs and checkpoints every 10 minutes**, plus on pause/refresh recovery.
+- **Personal Cloud Storage via Client ID (Zero Custom Backend)**:
+  - Enter your Client ID cleanly via **Connect with ID** (`Verify ID` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**).
+  - Runs everything cleanly **locally** for maximum training speed and flushes batched updates, checkpoints, and status logs into `NeuralPlatform_DB/` **every 10 minutes**.
 
 ---
 
 ## Quick Start on Kaggle Notebook (Free Cloud)
 
-Run this in a Kaggle Notebook code cell (enable GPU / Internet in Kaggle Notebook Settings):
+Run this single cell in a Kaggle Notebook (with **Internet = ON** in Kaggle Notebook Settings) to clone the repository, scan Kaggle CPU/GPU/VRAM/storage, start `server.py` locally, and generate your live HTTPS URL:
 
 ```python
-!git clone https://github.com/ritheshsriram167-cmyk/AI-training-platform.git ai-platform
-%cd ai-platform
-!python server.py --scan-only
-```
+import os, re, shutil, subprocess, sys, threading, time, urllib.request
+from IPython.display import HTML, display
 
-Launch the background server & expose an HTTPS Kaggle URL (required for Google OAuth popup + browser access from anywhere):
+REPO_URL = "https://github.com/ritheshsriram167-cmyk/AI-training-platform.git"
+WORKDIR = "/kaggle/working/ai-platform" if os.path.exists("/kaggle/working") else "./ai-platform"
+PORT = 8765
 
-```python
-import subprocess, time, re, urllib.request, os
+# 1. Clone or pull latest repository
+if os.path.exists(os.path.join(WORKDIR, ".git")):
+    subprocess.run(["git", "-C", WORKDIR, "pull", "--ff-only"], check=True)
+else:
+    if os.path.exists(WORKDIR):
+        shutil.rmtree(WORKDIR)
+    subprocess.run(["git", "clone", REPO_URL, WORKDIR], check=True)
 
-# 1. Start the zero-dependency AI platform server
-subprocess.Popen(["python", "server.py", "--host", "0.0.0.0", "--port", "8765"])
+os.chdir(WORKDIR)
+
+# 2. Scan Kaggle CPU / GPU / VRAM / Storage hardware
+subprocess.run([sys.executable, "server.py", "--scan-only"], check=True)
+
+# 3. Start unified local platform server on localhost:8765
+subprocess.Popen([sys.executable, "server.py", "--host", "0.0.0.0", "--port", str(PORT)])
 time.sleep(1.5)
 
-# 2. Download cloudflared binary for instant free HTTPS tunnel (zero account required)
-if not os.path.exists("cloudflared"):
+# 4. Install cloudflared & punch public HTTPS tunnel onto localhost:8765
+cf_bin = os.path.join(WORKDIR, "cloudflared")
+if not os.path.exists(cf_bin):
     urllib.request.urlretrieve(
         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
-        "cloudflared",
+        cf_bin,
     )
-    os.chmod("cloudflared", 0o755)
+    os.chmod(cf_bin, 0o755)
 
 tunnel = subprocess.Popen(
-    ["./cloudflared", "tunnel", "--url", "http://localhost:8765"],
+    [cf_bin, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{PORT}"],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,
+    bufsize=1,
 )
-for _ in range(40):
-    line = tunnel.stdout.readline()
-    m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
-    if m:
-        print("Public HTTPS URL:", m.group(0))
-        print("Add this URL to Google Cloud Console -> Authorized JavaScript origins if using OAuth.")
-        break
+
+url_box = {"url": None}
+ready_ev = threading.Event()
+
+def _drain_tunnel():
+    for line in tunnel.stdout:
+        m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+        if m and not url_box["url"]:
+            url_box["url"] = m.group(0)
+            ready_ev.set()
+
+threading.Thread(target=_drain_tunnel, daemon=True).start()
+ready_ev.wait(timeout=30)
+
+if url_box["url"]:
+    u = url_box["url"]
+    print("Platform Live URL:", u)
+    print("Authorized JavaScript origin (no trailing /):", u)
+    display(HTML(f'<h3>AI Training Platform Live: <a href="{u}" target="_blank">{u}</a></h3>'))
+else:
+    print(f"Tunnel pending/failed — check Kaggle Settings -> Internet ON. Local server: http://localhost:{PORT}")
 ```
 
 ---
@@ -87,7 +113,7 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 4. Add your browser URLs to **Authorized JavaScript origins** (leave **Authorized redirect URIs** EMPTY!):
    - `http://localhost:8765` *(exact, NO trailing slash `/`)*
    - Plus your fixed Cloudflare / GitHub Pages HTTPS origin once deployed.
-5. Paste the `*.apps.googleusercontent.com` **Client ID** into the login box and click **Connect with Google**.
+5. Paste the `*.apps.googleusercontent.com` **Client ID** into the login box and click **Connect with ID** (or **Run Locally Only**).
 
 ---
 
@@ -97,4 +123,4 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 python server.py --port 8765
 ```
 
-Open `http://localhost:8765`, connect with Google, and start training.
+Open `http://localhost:8765`, enter your Client ID and click **Connect with ID** (or **Run Locally Only**), and start training.
