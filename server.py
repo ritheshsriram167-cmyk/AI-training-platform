@@ -521,7 +521,8 @@ def start_cloudflare_tunnel(port, token="", fixed_public_url=""):
             if m:
                 ACTIVE_TUNNEL_INFO["publicUrl"] = m.group(0)
                 print(f"[Tunnel] Cloudflare Quick URL -> {m.group(0)}")
-                print(f"[OAuth] Add origin cleanly (no trailing slash): {m.group(0)}")
+                print(f"[OAuth] Authorized JavaScript Origin (Connect with Google): {m.group(0)}")
+                print(f"[OAuth] Authorized Redirect URI (Redirect Fallback): {m.group(0)}/api/oauth/callback")
             elif "Registered tunnel connection" in line or "connIndex=" in line:
                 print(f"[Tunnel] {line}")
 
@@ -534,13 +535,49 @@ def start_cloudflare_tunnel(port, token="", fixed_public_url=""):
     return proc
 
 
+_OAUTH_SESSION_FILE = os.path.join(os.path.expanduser("~"), ".neural_platform_oauth_session.json")
+_OAUTH_PENDING_FILE = os.path.join(os.path.expanduser("~"), ".neural_platform_oauth_pending.json")
+
 _OAUTH_STATE = {
     "lock": threading.Lock(),
     "pending_auth": {},
     "pending_results": {},
     "session": None,
+    "last_error": "",
     "devices": {},
 }
+
+
+def _save_json_secret_file(path, data):
+    try:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fp:
+            json.dump(data, fp)
+        os.replace(tmp, path)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
+def _load_json_secret_file(path):
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fp:
+                data = json.load(fp)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def _remove_file_quiet(path):
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
 
 
 def _post_oauth_form(url, form_dict, timeout=15):
@@ -588,8 +625,9 @@ def _format_oauth_error(err_code, err_desc="", redirect_uri="", flow="web"):
 def _store_oauth_session(client_id, client_secret, token_data):
     expires_in = int(token_data.get("expires_in") or 3500)
     with _OAUTH_STATE["lock"]:
-        prev_refresh = (_OAUTH_STATE.get("session") or {}).get("refresh_token", "")
-        _OAUTH_STATE["session"] = {
+        prev_sess = _OAUTH_STATE.get("session") or _load_json_secret_file(_OAUTH_SESSION_FILE) or {}
+        prev_refresh = prev_sess.get("refresh_token", "")
+        sess_obj = {
             "client_id": client_id,
             "client_secret": client_secret,
             "access_token": token_data.get("access_token", ""),
@@ -597,33 +635,52 @@ def _store_oauth_session(client_id, client_secret, token_data):
             "expires_at": time.time() + max(60, expires_in),
             "scope": token_data.get("scope", ""),
         }
+        _OAUTH_STATE["session"] = sess_obj
+        _OAUTH_STATE["last_error"] = ""
+        _save_json_secret_file(_OAUTH_SESSION_FILE, sess_obj)
 
 
 def _get_or_refresh_session():
     with _OAUTH_STATE["lock"]:
+        if not _OAUTH_STATE.get("session"):
+            loaded = _load_json_secret_file(_OAUTH_SESSION_FILE)
+            if loaded and loaded.get("access_token"):
+                _OAUTH_STATE["session"] = loaded
         sess = dict(_OAUTH_STATE["session"]) if _OAUTH_STATE.get("session") else None
     if not sess or not sess.get("access_token"):
         return None
-    if time.time() > sess.get("expires_at", 0) - 90 and sess.get("refresh_token") and sess.get("client_id") and sess.get("client_secret"):
-        status_code, res = _post_oauth_form(
-            "https://oauth2.googleapis.com/token",
-            {
-                "client_id": sess["client_id"],
-                "client_secret": sess["client_secret"],
-                "grant_type": "refresh_token",
-                "refresh_token": sess["refresh_token"],
-            },
-        )
-        if status_code == 200 and res.get("access_token"):
-            _store_oauth_session(sess["client_id"], sess["client_secret"], res)
-            with _OAUTH_STATE["lock"]:
-                sess = dict(_OAUTH_STATE["session"])
+    if time.time() > sess.get("expires_at", 0) - 30:
+        if sess.get("refresh_token") and sess.get("client_id") and sess.get("client_secret"):
+            status_code, res = _post_oauth_form(
+                "https://oauth2.googleapis.com/token",
+                {
+                    "client_id": sess["client_id"],
+                    "client_secret": sess["client_secret"],
+                    "grant_type": "refresh_token",
+                    "refresh_token": sess["refresh_token"],
+                },
+            )
+            if status_code == 200 and res.get("access_token"):
+                _store_oauth_session(sess["client_id"], sess["client_secret"], res)
+                with _OAUTH_STATE["lock"]:
+                    sess = dict(_OAUTH_STATE["session"])
+            else:
+                err_msg = _format_oauth_error(res.get("error", "refresh_failed"), res.get("error_description", ""), "", "web")
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["session"] = None
+                    _OAUTH_STATE["last_error"] = err_msg
+                _remove_file_quiet(_OAUTH_SESSION_FILE)
+                return None
         else:
+            with _OAUTH_STATE["lock"]:
+                _OAUTH_STATE["session"] = None
+            _remove_file_quiet(_OAUTH_SESSION_FILE)
             return None
     return {
         "access_token": sess["access_token"],
         "expires_in": max(60, int(sess.get("expires_at", time.time() + 3500) - time.time())),
         "client_id": sess.get("client_id", ""),
+        "scope": sess.get("scope", ""),
     }
 
 
@@ -707,6 +764,11 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
             if sess:
                 self._send_json(200, {"ok": True, "status": "ready", **sess})
                 return
+            with _OAUTH_STATE["lock"]:
+                last_err = _OAUTH_STATE.get("last_error", "")
+            if last_err:
+                self._send_json(200, {"ok": False, "status": "error", "error": "oauth_callback_error", "error_description": last_err})
+                return
             self._send_json(200, {"ok": True, "status": "idle"})
             return
 
@@ -723,12 +785,19 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
             pending_cfg = None
             if state_val:
                 with _OAUTH_STATE["lock"]:
+                    if state_val not in _OAUTH_STATE["pending_auth"]:
+                        disk_pending = _load_json_secret_file(_OAUTH_PENDING_FILE)
+                        if isinstance(disk_pending, dict):
+                            for pk, pv in disk_pending.items():
+                                _OAUTH_STATE["pending_auth"].setdefault(pk, pv)
                     pending_cfg = _OAUTH_STATE["pending_auth"].pop(state_val, None)
+                    _save_json_secret_file(_OAUTH_PENDING_FILE, _OAUTH_STATE["pending_auth"])
 
             if err:
                 friendly_err = _format_oauth_error(err, err_desc, pending_cfg.get("redirect_uri", "") if pending_cfg else "", "web")
-                if state_val:
-                    with _OAUTH_STATE["lock"]:
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["last_error"] = friendly_err
+                    if state_val:
                         _OAUTH_STATE["pending_results"][state_val] = {"status": "error", "error": err, "error_description": friendly_err}
             elif code and pending_cfg:
                 st_code, tok_res = _post_oauth_form(
@@ -741,7 +810,20 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                         "grant_type": "authorization_code",
                     },
                 )
-                if st_code == 200 and tok_res.get("access_token"):
+                granted_scope = str(tok_res.get("scope") or "").lower()
+                if st_code == 200 and tok_res.get("access_token") and granted_scope and "drive" not in granted_scope:
+                    friendly_err = (
+                        "Google Drive permission checkbox was NOT ticked during Google sign-in. "
+                        "Click Connect Google Drive (Web) again and tick the Google Drive access checkbox."
+                    )
+                    with _OAUTH_STATE["lock"]:
+                        _OAUTH_STATE["last_error"] = friendly_err
+                        _OAUTH_STATE["pending_results"][state_val] = {
+                            "status": "error",
+                            "error": "insufficient_scope",
+                            "error_description": friendly_err,
+                        }
+                elif st_code == 200 and tok_res.get("access_token"):
                     _store_oauth_session(pending_cfg["client_id"], pending_cfg["client_secret"], tok_res)
                     with _OAUTH_STATE["lock"]:
                         _OAUTH_STATE["pending_results"][state_val] = {"status": "ready"}
@@ -750,7 +832,21 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                     raw_err = tok_res.get("error", "token_exchange_failed")
                     friendly_err = _format_oauth_error(raw_err, tok_res.get("error_description", ""), pending_cfg["redirect_uri"], "web")
                     with _OAUTH_STATE["lock"]:
+                        _OAUTH_STATE["last_error"] = friendly_err
                         _OAUTH_STATE["pending_results"][state_val] = {"status": "error", "error": raw_err, "error_description": friendly_err}
+            elif code and not pending_cfg:
+                friendly_err = (
+                    "OAuth callback arrived, but its pending login session expired or server restarted mid-login. "
+                    "Please click Connect Google Drive (Web) again."
+                )
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["last_error"] = friendly_err
+                    if state_val:
+                        _OAUTH_STATE["pending_results"][state_val] = {
+                            "status": "error",
+                            "error": "session_expired",
+                            "error_description": friendly_err,
+                        }
 
             cb_data = {
                 "type": "nn_oauth_callback",
@@ -761,22 +857,46 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                 "serverExchanged": server_exchanged,
             }
             safe_json = json.dumps(cb_data).replace("<", "\\u003c")
-            status_msg = (
-                f"Authorization Error: {html_lib.escape(friendly_err or err)}"
-                if (err or friendly_err)
-                else ("Google Drive Connected! Returning to app..." if (server_exchanged or code) else "No authorization code found.")
-            )
-            auto_redirect_js = (
-                "try{if(window.opener&&!window.opener.closed){window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},350);}else{window.location.replace('/');}}catch(e){window.location.replace('/');}"
-                if (server_exchanged or not err)
-                else "try{if(window.opener&&!window.opener.closed){window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},1200);}}catch(e){}"
-            )
+            if err or friendly_err:
+                status_msg = f"Authorization Error: {html_lib.escape(friendly_err or err)}"
+            elif server_exchanged:
+                status_msg = "Google Drive Connected! Opening workspace..."
+            else:
+                status_msg = "Completing Google Drive authorization..."
             page = (
                 "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Google Drive Connection</title></head>"
                 "<body style='background:#050507;color:#f5f5f7;font-family:system-ui,sans-serif;padding:32px;max-width:560px;margin:0 auto'>"
-                f"<h3>{status_msg}</h3>"
-                "<p style='color:#aeaeb2'>If this window does not redirect or close automatically, click <a href='/' style='color:#58a6ff'>Return to AI Training Platform</a>.</p>"
-                f"<script>(function(){{var d={safe_json};if(d.serverExchanged||d.code||d.error){{{auto_redirect_js}}}}})();</script></body></html>"
+                f"<h3 id='cb-status'>{status_msg}</h3>"
+                "<p style='color:#aeaeb2'>Returning to AI Training Platform... <a href='/' style='color:#58a6ff'>Click here if not redirected</a>.</p>"
+                "<script>(function(){"
+                f"var d={safe_json};"
+                "var hashStr=window.location.hash?window.location.hash.slice(1):'';"
+                "if(hashStr){try{history.replaceState(null,'',window.location.pathname+window.location.search);}catch(_){}"
+                "var hp=new URLSearchParams(hashStr);"
+                "if(hp.get('access_token'))d.access_token=hp.get('access_token');"
+                "if(hp.get('expires_in'))d.expires_in=hp.get('expires_in');"
+                "if(hp.get('scope'))d.scope=hp.get('scope');"
+                "if(hp.get('state')&&!d.state)d.state=hp.get('state');"
+                "if(hp.get('error'))d.error=hp.get('error');"
+                "if(hp.get('error_description'))d.error_description=hp.get('error_description');}"
+                "function finishNav(){"
+                "try{if(window.opener&&!window.opener.closed){window.opener.postMessage(d,window.location.origin);"
+                "setTimeout(function(){window.close();},350);return;}}catch(_){}"
+                "window.location.replace('/?oauth_connected=1');}"
+                "if(d.access_token){"
+                "var sc=(d.scope||'').toLowerCase();"
+                "var payload={access_token:d.access_token,expires_in:d.expires_in||3500,scope:d.scope||'',state:d.state||''};"
+                "if(sc&&sc.indexOf('drive')===-1){payload={error:'insufficient_scope',error_description:'Google Drive permission checkbox was NOT ticked during sign-in.',state:d.state||''};d.error='insufficient_scope';d.error_description=payload.error_description;}"
+                "fetch('/api/oauth/session/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})"
+                ".catch(function(){}).then(function(){"
+                "var el=document.getElementById('cb-status');"
+                "if(d.error){if(el)el.textContent='Authorization Error: '+(d.error_description||d.error);}else{if(el)el.textContent='Google Drive Connected! Opening workspace...';}"
+                "finishNav();});return;}"
+                "if(d.error){var el=document.getElementById('cb-status');if(el)el.textContent='Authorization Error: '+(d.error_description||d.error);"
+                "fetch('/api/oauth/session/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({error:d.error,error_description:d.error_description||'',state:d.state||''})}).catch(function(){}).then(finishNav);return;}"
+                "if(d.serverExchanged||d.code){finishNav();return;}"
+                "var el=document.getElementById('cb-status');if(el)el.textContent='No authorization token found. Please return and try Connect with Google again.';"
+                "})();</script></body></html>"
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -792,9 +912,12 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         if clean_path == "/api/oauth/session/clear" or clean_path.endswith("/api/oauth/session/clear"):
             with _OAUTH_STATE["lock"]:
                 _OAUTH_STATE["session"] = None
+                _OAUTH_STATE["last_error"] = ""
                 _OAUTH_STATE["pending_auth"].clear()
                 _OAUTH_STATE["pending_results"].clear()
                 _OAUTH_STATE["devices"].clear()
+            _remove_file_quiet(_OAUTH_SESSION_FILE)
+            _remove_file_quiet(_OAUTH_PENDING_FILE)
             self._send_json(200, {"ok": True})
             return
 
@@ -806,12 +929,63 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         client_id = str(req_body.get("clientId") or req_body.get("client_id") or "").strip()
         client_secret = str(req_body.get("clientSecret") or req_body.get("client_secret") or "").strip()
 
+        if clean_path == "/api/oauth/session/token" or clean_path.endswith("/api/oauth/session/token"):
+            tok = str(req_body.get("access_token") or req_body.get("accessToken") or "").strip()
+            exp = int(req_body.get("expires_in") or req_body.get("expiresIn") or 3500)
+            scope_val = str(req_body.get("scope") or "").strip()
+            state_val = str(req_body.get("state") or "").strip()
+            err_val = str(req_body.get("error") or "").strip()
+            err_desc = str(req_body.get("error_description") or req_body.get("errorDescription") or "").strip()
+            if err_val:
+                friendly = _format_oauth_error(err_val, err_desc, "", "web")
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["last_error"] = friendly
+                    if state_val:
+                        _OAUTH_STATE["pending_results"][state_val] = {
+                            "status": "error",
+                            "error": err_val,
+                            "error_description": friendly,
+                        }
+                self._send_json(200, {"ok": False, "status": "error", "error": err_val, "error_description": friendly})
+                return
+            if not tok:
+                self._send_json(400, {"ok": False, "error": "missing_token", "error_description": "Missing Google access token."})
+                return
+            if scope_val and "drive" not in scope_val.lower():
+                friendly = (
+                    "Google Drive permission checkbox was NOT ticked during Google sign-in. "
+                    "Click Connect with Google again and check the Drive access permission box."
+                )
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["last_error"] = friendly
+                    if state_val:
+                        _OAUTH_STATE["pending_results"][state_val] = {
+                            "status": "error",
+                            "error": "insufficient_scope",
+                            "error_description": friendly,
+                        }
+                self._send_json(400, {"ok": False, "status": "error", "error": "insufficient_scope", "error_description": friendly})
+                return
+            pending_cid = client_id
+            if not pending_cid and state_val:
+                with _OAUTH_STATE["lock"]:
+                    pending_cfg = _OAUTH_STATE["pending_auth"].pop(state_val, None)
+                    if pending_cfg:
+                        pending_cid = pending_cfg.get("client_id", "")
+                        _save_json_secret_file(_OAUTH_PENDING_FILE, _OAUTH_STATE["pending_auth"])
+            _store_oauth_session(pending_cid, "", {"access_token": tok, "expires_in": exp, "scope": scope_val})
+            if state_val:
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["pending_results"][state_val] = {"status": "ready"}
+            self._send_json(200, {"ok": True, "status": "ready"})
+            return
+
         if clean_path == "/api/oauth/session/start" or clean_path.endswith("/api/oauth/session/start"):
             redirect_uri = str(req_body.get("redirectUri") or req_body.get("redirect_uri") or "").strip()
             state_val = str(req_body.get("state") or "").strip()
             scope = str(req_body.get("scope") or "https://www.googleapis.com/auth/drive.file").strip()
-            if not client_id or not client_secret:
-                self._send_json(400, {"ok": False, "error": "missing_credentials", "error_description": "Both Client ID and Client Secret are required."})
+            if not client_id:
+                self._send_json(400, {"ok": False, "error": "missing_client_id", "error_description": "Google OAuth Client ID is required."})
                 return
             if not state_val:
                 state_val = f"st_{int(time.time()*1000)}"
@@ -828,19 +1002,33 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                     "created_at": now,
                 }
                 _OAUTH_STATE["pending_results"].pop(state_val, None)
-            params = urllib.parse.urlencode({
-                "client_id": client_id,
-                "redirect_uri": redirect_uri,
-                "response_type": "code",
-                "scope": scope,
-                "access_type": "offline",
-                "prompt": "consent select_account",
-                "include_granted_scopes": "true",
-                "state": state_val,
-            })
+                _OAUTH_STATE["last_error"] = ""
+                _save_json_secret_file(_OAUTH_PENDING_FILE, _OAUTH_STATE["pending_auth"])
+            if client_secret:
+                params = urllib.parse.urlencode({
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "response_type": "code",
+                    "scope": scope,
+                    "access_type": "offline",
+                    "prompt": "consent select_account",
+                    "include_granted_scopes": "true",
+                    "state": state_val,
+                })
+            else:
+                params = urllib.parse.urlencode({
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "response_type": "token",
+                    "scope": scope,
+                    "prompt": "consent select_account",
+                    "include_granted_scopes": "true",
+                    "state": state_val,
+                })
             self._send_json(200, {
                 "ok": True,
                 "state": state_val,
+                "flow": "code" if client_secret else "token",
                 "authUrl": f"https://accounts.google.com/o/oauth2/v2/auth?{params}",
             })
             return

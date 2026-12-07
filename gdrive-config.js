@@ -2,9 +2,9 @@
   'use strict';
 
   /**
-   * Public Google OAuth 2.0 (Client ID + Client Secret) & Drive DB configuration.
-   * Enter your Google Cloud OAuth Client ID and Client Secret directly in the
-   * "Connect with Client ID & Secret" login screen (never commit real secrets).
+   * Public Google OAuth 2.0 (Client ID Only) & Drive DB configuration.
+   * Enter your Google Cloud OAuth Client ID directly in the
+   * "Connect with Google" login screen (no Client Secret required).
    */
   root.GDRIVE_APP_CONFIG = {
     authMode: 'client_secret_oauth',

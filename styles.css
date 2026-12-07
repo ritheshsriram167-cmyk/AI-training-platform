@@ -2473,9 +2473,35 @@ body.sidebar-open #sidebar {
 }
 
 .copy-uri-btn {
-  padding: 2px 6px;
+  padding: 3px 8px;
   font-size: 9.5px;
-  vertical-align: middle;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.auth-copy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background-color: rgba(88, 166, 255, 0.08);
+  border: 1px solid rgba(88, 166, 255, 0.38);
+}
+
+.auth-highlight-code {
+  color: #79c0ff;
+  font-weight: 600;
+  word-break: break-all;
+  user-select: all;
+  cursor: pointer;
+}
+
+.auth-highlight-sub {
+  color: #a5d6ff;
+  font-weight: 500;
 }
 
 @media (max-width: 640px) {
@@ -2540,7 +2566,12 @@ body.sidebar-open #sidebar {
   margin-top: 4px;
 }
 
-.auth-btn-pair,
+.auth-btn-pair {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
 .auth-btn-triple {
   display: grid;
   grid-template-columns: 1fr auto auto;
@@ -2548,7 +2579,8 @@ body.sidebar-open #sidebar {
 }
 
 @media (max-width: 680px) {
-  .auth-btn-triple {
+  .auth-btn-triple,
+  .auth-btn-pair {
     grid-template-columns: 1fr;
   }
 }

@@ -145,13 +145,17 @@
     return activeRefreshToken;
   }
 
-  function getRedirectUri() {
+  function getOriginUrl() {
     try {
       if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
-        return `${window.location.origin}/api/oauth/callback`;
+        return window.location.origin;
       }
     } catch (_) {}
-    return 'http://localhost:8765/api/oauth/callback';
+    return 'http://localhost:8765';
+  }
+
+  function getRedirectUri() {
+    return `${getOriginUrl()}/api/oauth/callback`;
   }
 
   /** Removes any legacy local system IndexedDB or localStorage state completely. */
@@ -348,7 +352,7 @@
     }
     if (res.status === 401) {
       resetMemoryState();
-      throw new Error('Google Drive session expired. Reconnect with Client ID & Client Secret.');
+      throw new Error('Google Drive session expired. Reconnect with your Client ID.');
     }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
@@ -423,44 +427,56 @@
     return created.id;
   }
 
+  let pendingFolderTreePromise = null;
+
   async function ensureFolderTree() {
     if (!accessToken) throw new Error('Google OAuth token missing');
     if (folderIds.root && folderIds.projects && folderIds.datasets && folderIds.logs) {
       return folderIds;
     }
-    const rootName =
-      globalScope.GDRIVE_APP_CONFIG?.appFolderName || appFolderName || 'NeuralPlatform_DB';
-    folderIds.root = await findOrCreateFolder(rootName, null);
-    const [projId, dataId, logsId] = await Promise.all([
-      findOrCreateFolder('projects', folderIds.root),
-      findOrCreateFolder('datasets', folderIds.root),
-      findOrCreateFolder('logs', folderIds.root),
-    ]);
-    folderIds.projects = projId;
-    folderIds.datasets = dataId;
-    folderIds.logs = logsId;
-
-    // Warm folder indexes cleanly
-    const [rootFiles, projFiles, dataFiles, logFiles] = await Promise.all([
-      listFolderFiles(folderIds.root),
-      listFolderFiles(folderIds.projects),
-      listFolderFiles(folderIds.datasets),
-      listFolderFiles(folderIds.logs),
-    ]);
-
-    fileIndex.root.clear();
-    fileIndex.projects.clear();
-    fileIndex.datasets.clear();
-    fileIndex.logs.clear();
-
-    for (const f of rootFiles) {
-      if (f.mimeType !== 'application/vnd.google-apps.folder') fileIndex.root.set(f.name, f.id);
+    if (pendingFolderTreePromise) {
+      return pendingFolderTreePromise;
     }
-    for (const f of projFiles) fileIndex.projects.set(f.name, f.id);
-    for (const f of dataFiles) fileIndex.datasets.set(f.name, f.id);
-    for (const f of logFiles) fileIndex.logs.set(f.name, f.id);
+    pendingFolderTreePromise = (async () => {
+      const rootName =
+        globalScope.GDRIVE_APP_CONFIG?.appFolderName || appFolderName || 'NeuralPlatform_DB';
+      folderIds.root = await findOrCreateFolder(rootName, null);
+      const [projId, dataId, logsId] = await Promise.all([
+        findOrCreateFolder('projects', folderIds.root),
+        findOrCreateFolder('datasets', folderIds.root),
+        findOrCreateFolder('logs', folderIds.root),
+      ]);
+      folderIds.projects = projId;
+      folderIds.datasets = dataId;
+      folderIds.logs = logsId;
 
-    return folderIds;
+      // Warm folder indexes cleanly
+      const [rootFiles, projFiles, dataFiles, logFiles] = await Promise.all([
+        listFolderFiles(folderIds.root),
+        listFolderFiles(folderIds.projects),
+        listFolderFiles(folderIds.datasets),
+        listFolderFiles(folderIds.logs),
+      ]);
+
+      fileIndex.root.clear();
+      fileIndex.projects.clear();
+      fileIndex.datasets.clear();
+      fileIndex.logs.clear();
+
+      for (const f of rootFiles) {
+        if (f.mimeType !== 'application/vnd.google-apps.folder') fileIndex.root.set(f.name, f.id);
+      }
+      for (const f of projFiles) fileIndex.projects.set(f.name, f.id);
+      for (const f of dataFiles) fileIndex.datasets.set(f.name, f.id);
+      for (const f of logFiles) fileIndex.logs.set(f.name, f.id);
+
+      return folderIds;
+    })();
+    try {
+      return await pendingFolderTreePromise;
+    } finally {
+      pendingFolderTreePromise = null;
+    }
   }
 
   async function downloadJsonFile(fileId) {
@@ -572,6 +588,15 @@
   }
 
   async function finalizeTokenConnection(tokenRes) {
+    if (!tokenRes || !tokenRes.access_token) {
+      throw new Error('OAuth response did not contain a valid access token.');
+    }
+    const grantedScope = String(tokenRes.scope || '').toLowerCase();
+    if (grantedScope && !grantedScope.includes('drive')) {
+      throw new Error(
+        'Google Drive permission checkbox was not checked on the consent screen. Re-connect and check the Drive access permission box.'
+      );
+    }
     accessToken = tokenRes.access_token;
     tokenExpiresAt = Date.now() + (Number(tokenRes.expires_in) || 3500) * 1000;
     if (tokenRes.refresh_token) {
@@ -605,7 +630,11 @@
 
     // Verify Google Drive is actively responding by sending a real ping payload
     const ping = await pingDriveConnection();
-    await Promise.all([loadMetaSnapshot(), loadRecoveryFromDrive(), loadLogsFromDrive()]);
+    await Promise.all([
+      loadMetaSnapshot().catch(() => null),
+      loadRecoveryFromDrive().catch(() => null),
+      loadLogsFromDrive().catch(() => null),
+    ]);
 
     return {
       user: getCurrentUser(),
@@ -617,41 +646,168 @@
 
   async function restoreServerOAuthSession() {
     const fetchFn = getFetchFn();
-    if (!fetchFn || customTransport) return null;
+    if (!fetchFn || (customTransport && typeof customTransport.fetch !== 'function')) return null;
     try {
       const resp = await fetchFn('api/oauth/session/status');
       if (!resp.ok) return null;
       const st = await resp.json().catch(() => null);
+      if (st?.status === 'error') {
+        return {
+          restoreError: st.error_description || st.error || 'Google Drive login failed.',
+        };
+      }
       if (st?.status === 'ready' && st.access_token) {
         if (st.client_id) setConfiguredClientId(st.client_id);
         return await finalizeTokenConnection(st);
       }
-    } catch (_) {}
+    } catch (err) {
+      return {
+        restoreError: err?.message || 'Drive connection check failed after Google login.',
+      };
+    }
     return null;
   }
 
-  async function runServerBackedWebOAuth({ clientId, clientSecret, scopes, redirectUri, sameTab = false, onAuthUrl = null }) {
+  async function saveServerTokenSession(tokenObj) {
     const fetchFn = getFetchFn();
-    if (!fetchFn) throw new Error('Fetch API unavailable');
-
-    const stateNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-    const startResp = await fetchFn('api/oauth/session/start', {
+    if (!fetchFn || customTransport || !tokenObj?.access_token) return;
+    await fetchFn('api/oauth/session/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        clientId,
-        clientSecret,
-        redirectUri,
-        state: stateNonce,
-        scope: scopes,
+        client_id: getConfiguredClientId(),
+        access_token: tokenObj.access_token,
+        expires_in: Number(tokenObj.expires_in) || 3500,
+        scope: tokenObj.scope || '',
       }),
-    });
-    if (!startResp.ok) {
-      const errData = await startResp.json().catch(() => null);
-      throw new Error(errData?.error_description || 'Start OAuth session failed (make sure server.py is running).');
+    }).catch(() => null);
+  }
+
+  async function waitForGisOAuthReady(timeoutMs = 3500) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (globalScope.google?.accounts?.oauth2?.initTokenClient) {
+        return globalScope.google.accounts.oauth2;
+      }
+      await new Promise((r) => setTimeout(r, 80));
     }
-    const startData = await startResp.json();
-    const authUrl = startData.authUrl;
+    return null;
+  }
+
+  async function requestGisAccessToken(clientId, scopes) {
+    const oauth2 = await waitForGisOAuthReady(3500);
+    if (!oauth2) {
+      const err = new Error('Google Identity Services script unavailable (offline or blocked).');
+      err.gisUnavailable = true;
+      throw err;
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      try {
+        const client = oauth2.initTokenClient({
+          client_id: clientId,
+          scope: scopes,
+          callback: async (resp) => {
+            if (settled) return;
+            settled = true;
+            if (!resp || resp.error) {
+              const errCode = String(resp?.error || '');
+              if (errCode === 'access_denied') {
+                reject(
+                  new Error(
+                    'Error 403 (access_denied): Add your Gmail under Google Cloud Console -> Audience -> Test users.'
+                  )
+                );
+                return;
+              }
+              reject(new Error(resp?.error_description || errCode || 'Google authorization was cancelled.'));
+              return;
+            }
+            if (!resp.access_token) {
+              reject(new Error('Google did not return an access token.'));
+              return;
+            }
+            const hasDriveScope =
+              typeof oauth2.hasGrantedAllScopes === 'function'
+                ? oauth2.hasGrantedAllScopes(resp, 'https://www.googleapis.com/auth/drive.file')
+                : (!resp.scope || String(resp.scope).toLowerCase().includes('drive'));
+            if (!hasDriveScope) {
+              reject(
+                new Error(
+                  'Google Drive permission checkbox was NOT ticked during sign-in. Re-connect and check the Drive access box.'
+                )
+              );
+              return;
+            }
+            await saveServerTokenSession(resp);
+            resolve(resp);
+          },
+          error_callback: (err) => {
+            if (settled) return;
+            settled = true;
+            const kind = String(err?.type || err?.message || 'popup_error');
+            const out = new Error(
+              kind === 'popup_failed_to_open'
+                ? 'Browser blocked the Google sign-in popup. Use Open Here (Same Tab) below to sign in.'
+                : kind === 'popup_closed'
+                  ? 'Google sign-in popup was closed before completing login. Try again or use Open Here (Same Tab).'
+                  : `Google sign-in popup error (${kind}).`
+            );
+            out.gisPopupBlocked = true;
+            reject(out);
+          },
+        });
+        client.requestAccessToken({ prompt: 'select_account' });
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          err.gisPopupBlocked = true;
+          reject(err);
+        }
+      }
+    });
+  }
+
+  async function buildRedirectTokenAuthUrl({ clientId, scopes, redirectUri, stateNonce = '' }) {
+    const fetchFn = getFetchFn();
+    const state = stateNonce || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    if (fetchFn && !customTransport) {
+      const startResp = await fetchFn('api/oauth/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId,
+          redirectUri,
+          state,
+          scope: scopes,
+        }),
+      }).catch(() => null);
+      if (startResp && startResp.ok) {
+        const startData = await startResp.json().catch(() => null);
+        if (startData?.authUrl) return { authUrl: startData.authUrl, state };
+      }
+    }
+    const qs = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'token',
+      scope: scopes,
+      prompt: 'consent select_account',
+      include_granted_scopes: 'true',
+      state,
+    });
+    return { authUrl: `${OAUTH_AUTH_URL}?${qs.toString()}`, state };
+  }
+
+  async function runServerBackedWebOAuth({ clientId, clientSecret = '', scopes, redirectUri, sameTab = false, onAuthUrl = null }) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+
+    const { authUrl, state: stateNonce } = await buildRedirectTokenAuthUrl({
+      clientId,
+      scopes,
+      redirectUri,
+    });
     if (typeof onAuthUrl === 'function') {
       onAuthUrl(authUrl, stateNonce);
     }
@@ -698,9 +854,14 @@
       msgHandler = async (ev) => {
         if (typeof window === 'undefined' || ev.origin !== window.location.origin) return;
         const d = ev.data;
-        if (!d || d.type !== 'nn_oauth_callback' || d.state !== stateNonce) return;
+        if (!d || d.type !== 'nn_oauth_callback') return;
+        if (d.state && d.state !== stateNonce) return;
         if (d.error) {
           finishErr(new Error(d.error_description || d.error));
+          return;
+        }
+        if (d.access_token) {
+          finishOk({ access_token: d.access_token, expires_in: d.expires_in, scope: d.scope });
           return;
         }
         if (d.serverExchanged) {
@@ -710,7 +871,7 @@
             return;
           }
         }
-        if (d.code) {
+        if (d.code && clientSecret) {
           try {
             const tok = await exchangeTokenWithCredentials({
               clientId,
@@ -744,86 +905,29 @@
       }, 900);
 
       timeoutId = setTimeout(() => {
-        finishErr(new Error('Authorization timed out (3 min). Approve Google access in the tab or use the Direct Consent Link.'));
+        finishErr(new Error('Authorization timed out (3 min). Approve Google access in the tab or use Open Here (Same Tab).'));
       }, 180000);
     });
   }
 
-  async function startDeviceCodeFlow(options = {}) {
-    const fetchFn = getFetchFn();
-    if (!fetchFn) throw new Error('Fetch API unavailable');
-    const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
-    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
-    if (!clientId || !clientSecret) {
-      throw new Error('Both Client ID and Client Secret are required.');
-    }
-    const resp = await fetchFn('api/oauth/device/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId, clientSecret }),
-    });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data?.ok) {
-      throw new Error(data?.error_description || data?.error || 'Could not start Google Device verification.');
-    }
-    return data;
-  }
-
-  async function waitForDeviceCodeAuthorization({ clientId, clientSecret, deviceCode, interval = 5, shouldStop = null }) {
-    const fetchFn = getFetchFn();
-    if (!fetchFn) throw new Error('Fetch API unavailable');
-    let delayMs = Math.max(5000, (Number(interval) || 5) * 1000);
-    const deadline = Date.now() + 10 * 60 * 1000;
-
-    while (Date.now() < deadline) {
-      if (typeof shouldStop === 'function' && shouldStop()) {
-        throw new Error('Device verification cancelled.');
-      }
-      await new Promise((r) => setTimeout(r, delayMs));
-      if (typeof shouldStop === 'function' && shouldStop()) {
-        throw new Error('Device verification cancelled.');
-      }
-      const resp = await fetchFn('api/oauth/device/poll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId, clientSecret, deviceCode }),
-      });
-      const data = await resp.json().catch(() => null);
-      if (!data) continue;
-      if (data.status === 'ready' && data.access_token) {
-        return finalizeTokenConnection(data);
-      }
-      if (data.status === 'error') {
-        throw new Error(data.error_description || data.error || 'Device code authorization failed.');
-      }
-      if (data.slowDown) {
-        delayMs = Math.min(15000, delayMs + 2500);
-      }
-    }
-    throw new Error('Device verification code expired. Click Device Link Connect again.');
-  }
-
   /**
-   * Connects to personal Google Drive using ONLY Client ID + Client Secret
-   * via server-backed OAuth code exchange (or custom mock transport in tests).
+   * Connects to personal Google Drive using ONLY Client ID (GIS popup primary,
+   * OAuth token redirect fallback, or custom mock transport in tests).
    */
   async function connectWithCredentials(options = {}) {
     const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
-    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
-    const providedRefresh = options.refreshToken !== undefined
-      ? setConfiguredRefreshToken(options.refreshToken)
-      : getConfiguredRefreshToken();
-    const authCode = String(options.code || '').trim();
+    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? '');
     const redirectUri = String(options.redirectUri || getRedirectUri()).trim();
     const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
 
-    if (!customTransport) {
-      if (!clientId) {
-        throw new Error('Client ID is required.');
-      }
-      if (!clientSecret) {
-        throw new Error('Client Secret is required.');
-      }
+    if (!customTransport && !clientId) {
+      throw new Error('Google OAuth Client ID is required.');
+    }
+
+    if (typeof options.onFallbackUrl === 'function' && !customTransport) {
+      buildRedirectTokenAuthUrl({ clientId, scopes, redirectUri })
+        .then(({ authUrl }) => options.onFallbackUrl(authUrl))
+        .catch(() => {});
     }
 
     let tokenRes = null;
@@ -831,19 +935,10 @@
       tokenRes = await customTransport.requestToken({
         clientId,
         clientSecret,
-        refreshToken: providedRefresh,
-        code: authCode,
         redirectUri,
         scope: scopes,
       });
-    } else if (authCode) {
-      tokenRes = await exchangeTokenWithCredentials({
-        clientId,
-        clientSecret,
-        code: authCode,
-        redirectUri,
-      });
-    } else {
+    } else if (options.useRedirectFlow || options.sameTab) {
       tokenRes = await runServerBackedWebOAuth({
         clientId,
         clientSecret,
@@ -852,6 +947,23 @@
         sameTab: Boolean(options.sameTab),
         onAuthUrl: options.onAuthUrl,
       });
+    } else {
+      try {
+        tokenRes = await requestGisAccessToken(clientId, scopes);
+      } catch (err) {
+        if (err?.gisUnavailable) {
+          tokenRes = await runServerBackedWebOAuth({
+            clientId,
+            clientSecret,
+            scopes,
+            redirectUri,
+            sameTab: false,
+            onAuthUrl: options.onAuthUrl,
+          });
+        } else {
+          throw err;
+        }
+      }
     }
 
     return finalizeTokenConnection(tokenRes);
@@ -1122,10 +1234,9 @@
     setConfiguredClientSecret,
     getConfiguredRefreshToken,
     setConfiguredRefreshToken,
+    getOriginUrl,
     getRedirectUri,
     restoreServerOAuthSession,
-    startDeviceCodeFlow,
-    waitForDeviceCodeAuthorization,
     connectWithCredentials,
     connectWithGoogle,
     pingDriveConnection,

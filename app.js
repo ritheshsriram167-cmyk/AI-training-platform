@@ -264,23 +264,18 @@
   const authEnvBadge = document.getElementById('auth-env-badge');
   const authEnvSummary = document.getElementById('auth-env-summary');
   const googleClientIdInput = document.getElementById('google-client-id-input');
-  const googleClientSecretInput = document.getElementById('google-client-secret-input');
-  const toggleSecretVisBtn = document.getElementById('toggle-secret-vis-btn');
   const copyRedirectUriBtn = document.getElementById('copy-redirect-uri-btn');
+  const copyCallbackUriBtn = document.getElementById('copy-callback-uri-btn');
   const googleSaveClientIdBtn = document.getElementById('google-save-client-id-btn');
   const authOriginCode = document.getElementById('auth-origin-code');
+  const authCallbackCode = document.getElementById('auth-callback-code');
   const googleAuthLiveBox = document.getElementById('google-auth-live-box');
   const webAuthFallbackRow = document.getElementById('web-auth-fallback-row');
   const webAuthFallbackLink = document.getElementById('web-auth-fallback-link');
   const webAuthSameTabBtn = document.getElementById('web-auth-sametab-btn');
-  const deviceFlowRow = document.getElementById('device-flow-row');
-  const deviceVerifyLink = document.getElementById('device-verify-link');
-  const deviceUserCodeEl = document.getElementById('device-user-code');
-  const deviceCopyCodeBtn = document.getElementById('device-copy-code-btn');
   const googleAuthStatus = document.getElementById('google-auth-status');
   const googleAuthError = document.getElementById('google-auth-error');
   const googleConnectBtn = document.getElementById('google-connect-btn');
-  const googleDeviceConnectBtn = document.getElementById('google-device-connect-btn');
   const enterLocalModeBtn = document.getElementById('enter-local-mode-btn');
 
   const fileUploadInput = document.getElementById('file-upload-input');
@@ -1508,8 +1503,8 @@
       if (driveQuotaBar) driveQuotaBar.style.width = '0%';
       if (drivePingDetail) {
         drivePingDetail.textContent = state.driveLocalMode
-          ? 'Running locally · Click Ping to connect keys'
-          : 'Connect Client ID & Secret or run locally';
+          ? 'Running locally · Click Ping to connect Client ID'
+          : 'Enter Client ID or run locally';
       }
       return;
     }
@@ -7398,136 +7393,149 @@
     if (savedProjectRows && savedProjectRows.length > 0) {
       const filesById = new Map(state.savedFiles.map((f) => [f.id, f]));
 
-      state.projects = savedProjectRows.map((rec) => {
-        const linkedFile = rec.uploadedFileId ? filesById.get(rec.uploadedFileId) : null;
-        let trainingStatus = rec.trainingStatus || (rec.hasTrained ? 'completed' : 'idle');
-        let trainingProgress = rec.trainingProgress || null;
-        let hasTrained = Boolean(rec.hasTrained);
+      state.projects = savedProjectRows
+        .map((rec) => {
+          try {
+            const linkedFile = rec.uploadedFileId ? filesById.get(rec.uploadedFileId) : null;
+            let trainingStatus = rec.trainingStatus || (rec.hasTrained ? 'completed' : 'idle');
+            let trainingProgress = rec.trainingProgress || null;
+            let hasTrained = Boolean(rec.hasTrained);
 
-        if (rec.projectType === 'chatbot') {
-          let cbState = rec.chatbotState || null;
-          if (syncRecovery && syncRecovery.projectId === rec.id) {
-            if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
-              if (syncRecovery.chatbotState) cbState = syncRecovery.chatbotState;
-              if (
-                syncRecovery.trainingStatus === 'paused' ||
-                syncRecovery.trainingStatus === 'running'
-              ) {
-                trainingStatus = 'paused';
+            if (rec.projectType === 'chatbot') {
+              let cbState = rec.chatbotState || null;
+              if (syncRecovery && syncRecovery.projectId === rec.id) {
+                if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
+                  if (syncRecovery.chatbotState) cbState = syncRecovery.chatbotState;
+                  if (
+                    syncRecovery.trainingStatus === 'paused' ||
+                    syncRecovery.trainingStatus === 'running'
+                  ) {
+                    trainingStatus = 'paused';
+                  }
+                  if (syncRecovery.trainingProgress) trainingProgress = syncRecovery.trainingProgress;
+                  hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+                }
               }
-              if (syncRecovery.trainingProgress) trainingProgress = syncRecovery.trainingProgress;
-              hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+              if (trainingStatus === 'running') trainingStatus = 'paused';
+
+              const cbProj = createProjectObject(rec.name || 'Token Chatbot', {
+                id: rec.id,
+                projectType: 'chatbot',
+                chatbotState: cbState,
+                chatbotSegments: rec.chatbotSegments || [],
+                chatbotRawText: rec.chatbotRawText || linkedFile?.rawContent || '',
+                chatbotSegmentMode: rec.chatbotSegmentMode || 'sentences',
+                chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(rec.chatbotOrder) || 5)),
+                chatbotOrderMode: rec.chatbotOrderMode || (rec.chatbotOrder ? String(rec.chatbotOrder) : 'all5'),
+                chatbotProgressive: rec.chatbotProgressive !== undefined ? Boolean(rec.chatbotProgressive) : true,
+                chatbotPenaltyRule: rec.chatbotPenaltyRule || 'standard',
+                chatbotPasses: rec.chatbotPasses || 2,
+                chatbotChatLog: rec.chatbotChatLog || [],
+                chatbotLastStep: rec.chatbotLastStep || null,
+                uploadedFileId: linkedFile ? linkedFile.id : null,
+                uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
+                hasTrained,
+                trainingStatus,
+                trainingProgress,
+                inputValue: rec.inputValue || '',
+                lastResult: rec.lastResult || null,
+                orderTime: rec.orderTime || Date.now(),
+              });
+              if (trainingStatus === 'paused') {
+                DB.saveProjectRecord(serializeProjectForDB(cbProj, 'paused')).catch(() => {});
+              }
+              return cbProj;
             }
-          }
-          if (trainingStatus === 'running') trainingStatus = 'paused';
 
-          const cbProj = createProjectObject(rec.name || 'Token Chatbot', {
-            id: rec.id,
-            projectType: 'chatbot',
-            chatbotState: cbState,
-            chatbotSegments: rec.chatbotSegments || [],
-            chatbotRawText: rec.chatbotRawText || linkedFile?.rawContent || '',
-            chatbotSegmentMode: rec.chatbotSegmentMode || 'sentences',
-            chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(rec.chatbotOrder) || 5)),
-            chatbotOrderMode: rec.chatbotOrderMode || (rec.chatbotOrder ? String(rec.chatbotOrder) : 'all5'),
-            chatbotProgressive: rec.chatbotProgressive !== undefined ? Boolean(rec.chatbotProgressive) : true,
-            chatbotPenaltyRule: rec.chatbotPenaltyRule || 'standard',
-            chatbotPasses: rec.chatbotPasses || 2,
-            chatbotChatLog: rec.chatbotChatLog || [],
-            chatbotLastStep: rec.chatbotLastStep || null,
-            uploadedFileId: linkedFile ? linkedFile.id : null,
-            uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
-            hasTrained,
-            trainingStatus,
-            trainingProgress,
-            inputValue: rec.inputValue || '',
-            lastResult: rec.lastResult || null,
-            orderTime: rec.orderTime || Date.now(),
-          });
-          if (trainingStatus === 'paused') {
-            DB.saveProjectRecord(serializeProjectForDB(cbProj, 'paused')).catch(() => {});
-          }
-          return cbProj;
-        }
-
-        const sizes = [
-          rec.inputCount,
-          ...(rec.hiddenCounts || []).slice(0, rec.hiddenLayerCount),
-          rec.outputCount,
-        ];
-        const bits = Number(rec.precisionBits) || 16;
-        const nn = new NeuralNetwork(sizes, bits);
-        if (Array.isArray(rec.masterWeights) && Array.isArray(rec.masterBiases)) {
-          nn.masterWeights = rec.masterWeights;
-          nn.masterBiases = rec.masterBiases;
-          nn.adamStep = rec.adamStep || 0;
-          nn.applyPrecision(bits);
-        }
-
-        if (syncRecovery && syncRecovery.projectId === rec.id) {
-          if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
-            if (Array.isArray(syncRecovery.masterWeights)) {
-              nn.masterWeights = syncRecovery.masterWeights;
-              nn.masterBiases = syncRecovery.masterBiases;
-              nn.adamStep = syncRecovery.adamStep || 0;
+            const rawHidden = Array.isArray(rec.hiddenCounts) ? rec.hiddenCounts : [];
+            const hiddenLayerCnt = Math.max(0, Number(rec.hiddenLayerCount) || rawHidden.length);
+            const inCnt = Math.max(1, Number(rec.inputCount) || 3);
+            const outCnt = Math.max(1, Number(rec.outputCount) || 2);
+            const sizes = [inCnt, ...rawHidden.slice(0, hiddenLayerCnt).map((n) => Math.max(1, Number(n) || 4)), outCnt];
+            const bits = Number(rec.precisionBits) || 16;
+            const nn = new NeuralNetwork(sizes, bits);
+            if (Array.isArray(rec.masterWeights) && Array.isArray(rec.masterBiases)) {
+              nn.masterWeights = rec.masterWeights;
+              nn.masterBiases = rec.masterBiases;
+              nn.adamStep = rec.adamStep || 0;
               nn.applyPrecision(bits);
             }
-            if (
-              syncRecovery.trainingStatus === 'paused' ||
-              syncRecovery.trainingStatus === 'running'
-            ) {
+
+            if (syncRecovery && syncRecovery.projectId === rec.id) {
+              if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
+                if (Array.isArray(syncRecovery.masterWeights)) {
+                  nn.masterWeights = syncRecovery.masterWeights;
+                  nn.masterBiases = syncRecovery.masterBiases;
+                  nn.adamStep = syncRecovery.adamStep || 0;
+                  nn.applyPrecision(bits);
+                }
+                if (
+                  syncRecovery.trainingStatus === 'paused' ||
+                  syncRecovery.trainingStatus === 'running'
+                ) {
+                  trainingStatus = 'paused';
+                }
+                if (syncRecovery.trainingProgress) {
+                  trainingProgress = syncRecovery.trainingProgress;
+                }
+                hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+              }
+            }
+
+            if (trainingStatus === 'running') {
               trainingStatus = 'paused';
             }
-            if (syncRecovery.trainingProgress) {
-              trainingProgress = syncRecovery.trainingProgress;
+
+            const projObj = createProjectObject(rec.name || 'Project', {
+              id: rec.id,
+              projectType: rec.projectType || 'text',
+              inputCount: inCnt,
+              hiddenLayerCount: hiddenLayerCnt,
+              hiddenCounts: rawHidden,
+              outputCount: outCnt,
+              network: nn,
+              uploadedFileId: linkedFile ? linkedFile.id : null,
+              uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
+              uploadedSamples: linkedFile ? linkedFile.samples : [],
+              datasetStats: linkedFile ? linkedFile.datasetStats : null,
+              sessionPairs: rec.sessionPairs || [],
+              learnedMemoryPairs: rec.learnedMemoryPairs || [],
+              hasTrained,
+              trainingStatus,
+              trainingProgress,
+              precisionBits: bits,
+              validationSplit: rec.validationSplit || 'all',
+              tolerance: rec.tolerance || 'standard',
+              autoTestAfterTraining: rec.autoTestAfterTraining,
+              validationReport: rec.validationReport || null,
+              inTestingArea: Boolean(rec.inTestingArea),
+              inputValue: rec.inputValue || '',
+              expectedOutputValue: rec.expectedOutputValue || '',
+              lastResult: rec.lastResult || null,
+              epochHistory: rec.epochHistory || [],
+              autoAdjustSummary: rec.autoAdjustSummary || null,
+              orderTime: rec.orderTime || Date.now(),
+            });
+
+            if (trainingStatus === 'paused') {
+              DB.saveProjectRecord(serializeProjectForDB(projObj, 'paused')).catch(() => {});
             }
-            hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+            return projObj;
+          } catch (rowErr) {
+            console.warn('Skipped invalid Drive project record:', rec?.id, rowErr);
+            return null;
           }
-        }
+        })
+        .filter(Boolean);
 
-        if (trainingStatus === 'running') {
-          trainingStatus = 'paused';
-        }
-
-        const projObj = createProjectObject(rec.name || 'Project', {
-          id: rec.id,
-          projectType: rec.projectType || 'text',
-          inputCount: rec.inputCount,
-          hiddenLayerCount: rec.hiddenLayerCount,
-          hiddenCounts: rec.hiddenCounts,
-          outputCount: rec.outputCount,
-          network: nn,
-          uploadedFileId: linkedFile ? linkedFile.id : null,
-          uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
-          uploadedSamples: linkedFile ? linkedFile.samples : [],
-          datasetStats: linkedFile ? linkedFile.datasetStats : null,
-          sessionPairs: rec.sessionPairs || [],
-          learnedMemoryPairs: rec.learnedMemoryPairs || [],
-          hasTrained,
-          trainingStatus,
-          trainingProgress,
-          precisionBits: bits,
-          validationSplit: rec.validationSplit || 'all',
-          tolerance: rec.tolerance || 'standard',
-          autoTestAfterTraining: rec.autoTestAfterTraining,
-          validationReport: rec.validationReport || null,
-          inTestingArea: Boolean(rec.inTestingArea),
-          inputValue: rec.inputValue || '',
-          expectedOutputValue: rec.expectedOutputValue || '',
-          lastResult: rec.lastResult || null,
-          epochHistory: rec.epochHistory || [],
-          autoAdjustSummary: rec.autoAdjustSummary || null,
-          orderTime: rec.orderTime || Date.now(),
-        });
-
-        if (trainingStatus === 'paused') {
-          DB.saveProjectRecord(serializeProjectForDB(projObj, 'paused')).catch(() => {});
-        }
-        return projObj;
-      });
-
-      const foundActive = state.projects.find((p) => p.id === savedActiveId);
-      state.activeProjectId = foundActive ? foundActive.id : state.projects[0].id;
+      if (state.projects.length === 0) {
+        const fallbackProj = createProjectObject('Project 1', { projectType: 'text' });
+        state.projects = [fallbackProj];
+        state.activeProjectId = fallbackProj.id;
+      } else {
+        const foundActive = state.projects.find((p) => p.id === savedActiveId);
+        state.activeProjectId = foundActive ? foundActive.id : state.projects[0].id;
+      }
     } else {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
       state.projects = [initialProject];
@@ -7549,9 +7557,8 @@
     }
   }
 
-  function validateOAuthCredentials(clientId, clientSecret) {
+  function validateOAuthCredentials(clientId) {
     const idVal = String(clientId || '').trim();
-    const secretVal = String(clientSecret || '').trim();
     if (!idVal) {
       return { valid: false, message: 'Enter your Google OAuth Client ID first.' };
     }
@@ -7561,23 +7568,30 @@
         message: 'Client ID must end in .apps.googleusercontent.com (from Google Cloud Credentials).',
       };
     }
-    if (!secretVal || secretVal.length < 10) {
-      return {
-        valid: false,
-        message: 'Enter your Google OAuth Client Secret (e.g. GOCSPX-...) alongside Client ID.',
-      };
-    }
     return {
       valid: true,
-      message: 'Keys Verified ✓ · Click Connect with Client ID & Secret to authenticate Drive.',
+      message: 'Client ID Verified ✓ · Click Connect with Google below.',
     };
   }
 
-  function showGoogleAuthGate(msg = 'Enter Client ID & Client Secret to connect Google Drive') {
+  function showGoogleAuthGate(msg = 'Enter your Client ID to connect Google Drive', errMsg = '') {
+    if (authOriginCode) authOriginCode.textContent = DB.getOriginUrl();
+    if (authCallbackCode) authCallbackCode.textContent = DB.getRedirectUri();
     if (googleAuthOverlay) googleAuthOverlay.hidden = false;
     if (driveAccountBar) driveAccountBar.hidden = true;
     if (googleAuthStatus) googleAuthStatus.textContent = msg;
-    if (googleAuthError) googleAuthError.hidden = true;
+    if (googleAuthError) {
+      if (errMsg) {
+        googleAuthError.hidden = false;
+        googleAuthError.textContent = errMsg;
+      } else {
+        googleAuthError.hidden = true;
+      }
+    }
+    if (errMsg && authClientCheckBadge) {
+      authClientCheckBadge.textContent = 'Auth Error';
+      authClientCheckBadge.className = 'compute-pill err';
+    }
     renderEnvironmentScannerUI();
   }
 
@@ -7603,30 +7617,14 @@
   let activeAuthRunToken = 0;
 
   async function applyConnectedDriveSession(conn) {
-    if (!conn.ping?.responding) {
-      throw new Error(`Endpoint did not respond to ping: ${conn.ping?.message || 'No response'}`);
+    if (!conn || !conn.ping?.responding) {
+      throw new Error(`Google Drive did not respond to ping: ${conn?.ping?.message || 'No response'}`);
     }
     state.driveLocalMode = false;
-    if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
-    if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
-    if (deviceFlowRow) deviceFlowRow.hidden = true;
-    if (authClientCheckBadge) {
-      authClientCheckBadge.textContent = `Connected (${conn.ping.latencyMs}ms)`;
-      authClientCheckBadge.className = 'compute-pill ok';
-    }
-    if (googleAuthStatus) {
-      const freeStr = conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
-      googleAuthStatus.textContent = `Ping OK (${conn.ping.latencyMs}ms) · Available Storage: ${freeStr}`;
-    }
-    if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Drive Connected';
-    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
-    if (driveAccountBar) driveAccountBar.hidden = false;
-    if (googleAuthOverlay) googleAuthOverlay.hidden = true;
-
-    // Preserve any local projects created before connecting, then hydrate from Drive
     const preLocalProjects = state.projects.slice();
     const preLocalFiles = state.savedFiles.slice();
     await hydrateWorkspaceFromDrive();
+
     if (preLocalProjects.length > 0 && state.projects.length <= 1 && !state.projects[0]?.hasTrained) {
       for (const lp of preLocalProjects) {
         if (!state.projects.some((p) => p.id === lp.id)) {
@@ -7640,22 +7638,35 @@
           state.driveDirtyFiles.add(lf.id);
         }
       }
-      syncUIFromProject(getActiveProject());
     }
 
+    if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
+    if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
+    if (googleAuthError) googleAuthError.hidden = true;
+    if (authClientCheckBadge) {
+      authClientCheckBadge.textContent = `Connected (${conn.ping.latencyMs}ms)`;
+      authClientCheckBadge.className = 'compute-pill ok';
+    }
+    if (googleAuthStatus) {
+      const freeStr = conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
+      googleAuthStatus.textContent = `Ping OK (${conn.ping.latencyMs}ms) · Available Storage: ${freeStr}`;
+    }
+    if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Drive Connected';
+    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
+    if (driveAccountBar) driveAccountBar.hidden = false;
+    if (googleAuthOverlay) googleAuthOverlay.hidden = true;
+
+    syncUIFromProject(getActiveProject());
     startDriveAutoSync();
     renderDriveStorageDashboardUI();
+    requestAnimationFrame(() => resizeCanvas());
   }
 
   function validateInputsAndStoreKeys() {
     const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : DB.getConfiguredClientId();
-    const enteredSecret = googleClientSecretInput
-      ? googleClientSecretInput.value.trim()
-      : DB.getConfiguredClientSecret();
-
-    const check = validateOAuthCredentials(enteredId, enteredSecret);
+    const check = validateOAuthCredentials(enteredId);
     if (authClientCheckBadge) {
-      authClientCheckBadge.textContent = check.valid ? 'Keys Verified ✓' : 'Check Keys';
+      authClientCheckBadge.textContent = check.valid ? 'Client ID Verified ✓' : 'Check Client ID';
       authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
     }
     if (!check.valid) {
@@ -7667,14 +7678,32 @@
     }
 
     DB.setConfiguredClientId(enteredId);
-    DB.setConfiguredClientSecret(enteredSecret);
     if (googleAuthError) googleAuthError.hidden = true;
-    return { clientId: enteredId, clientSecret: enteredSecret };
+    return { clientId: enteredId };
   }
 
   function setAuthButtonsBusy(busy) {
     if (googleConnectBtn) googleConnectBtn.disabled = busy;
-    if (googleDeviceConnectBtn) googleDeviceConnectBtn.disabled = busy;
+  }
+
+  function wireFallbackRedirectControls(authUrl, clientId) {
+    if (googleAuthLiveBox) googleAuthLiveBox.hidden = false;
+    if (webAuthFallbackRow) webAuthFallbackRow.hidden = false;
+    if (webAuthFallbackLink && authUrl) webAuthFallbackLink.href = authUrl;
+    if (webAuthSameTabBtn) {
+      webAuthSameTabBtn.onclick = () => {
+        if (authUrl) {
+          window.location.href = authUrl;
+        } else {
+          DB.connectWithCredentials({ clientId, sameTab: true }).catch((err) => {
+            if (googleAuthError) {
+              googleAuthError.hidden = false;
+              googleAuthError.textContent = err?.message || String(err);
+            }
+          });
+        }
+      };
+    }
   }
 
   async function handleGoogleConnectClick() {
@@ -7687,20 +7716,20 @@
       googleAuthStatus.textContent = 'Opening Google authorization... Approve Drive access, then return here.';
     }
 
+    let preparedFallbackUrl = '';
     try {
       const conn = await DB.connectWithCredentials({
         clientId: creds.clientId,
-        clientSecret: creds.clientSecret,
-        onAuthUrl: (authUrl) => {
-          if (myRun !== activeAuthRunToken) return;
-          if (googleAuthLiveBox) googleAuthLiveBox.hidden = false;
-          if (webAuthFallbackRow) webAuthFallbackRow.hidden = false;
-          if (deviceFlowRow) deviceFlowRow.hidden = true;
-          if (webAuthFallbackLink) webAuthFallbackLink.href = authUrl;
-          if (webAuthSameTabBtn) {
-            webAuthSameTabBtn.onclick = () => {
-              window.location.href = authUrl;
-            };
+        onFallbackUrl: (url) => {
+          preparedFallbackUrl = url;
+          if (myRun === activeAuthRunToken && webAuthFallbackLink) {
+            webAuthFallbackLink.href = url;
+          }
+        },
+        onAuthUrl: (url) => {
+          preparedFallbackUrl = url;
+          if (myRun === activeAuthRunToken) {
+            wireFallbackRedirectControls(url, creds.clientId);
           }
         },
       });
@@ -7710,72 +7739,13 @@
         authClientCheckBadge.textContent = 'Auth Error';
         authClientCheckBadge.className = 'compute-pill err';
       }
-      if (googleAuthStatus) googleAuthStatus.textContent = 'Google Drive Web connection failed.';
+      if (googleAuthStatus) googleAuthStatus.textContent = 'Google Drive connection failed.';
       if (googleAuthError) {
         googleAuthError.hidden = false;
         googleAuthError.textContent = err?.message || String(err);
       }
-      renderDriveStorageDashboardUI();
-    } finally {
-      setAuthButtonsBusy(false);
-    }
-  }
-
-  async function handleGoogleDeviceConnectClick() {
-    const creds = validateInputsAndStoreKeys();
-    if (!creds) return;
-
-    const myRun = ++activeAuthRunToken;
-    setAuthButtonsBusy(true);
-    if (googleAuthStatus) {
-      googleAuthStatus.textContent = 'Requesting Google Device Code (works on Kaggle with zero URL needed)...';
-    }
-
-    try {
-      const dev = await DB.startDeviceCodeFlow({
-        clientId: creds.clientId,
-        clientSecret: creds.clientSecret,
-      });
-      if (googleAuthLiveBox) googleAuthLiveBox.hidden = false;
-      if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
-      if (deviceFlowRow) deviceFlowRow.hidden = false;
-      if (deviceVerifyLink) {
-        deviceVerifyLink.href = dev.verification_url || 'https://www.google.com/device';
-        deviceVerifyLink.textContent = dev.verification_url || 'https://www.google.com/device';
-      }
-      if (deviceUserCodeEl) deviceUserCodeEl.textContent = dev.user_code || '';
-      if (deviceCopyCodeBtn) {
-        deviceCopyCodeBtn.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(dev.user_code || '');
-            deviceCopyCodeBtn.textContent = 'Copied!';
-            setTimeout(() => {
-              deviceCopyCodeBtn.textContent = 'Copy Code';
-            }, 1500);
-          } catch (_) {}
-        };
-      }
-      if (googleAuthStatus) {
-        googleAuthStatus.textContent = `Open ${dev.verification_url} and enter code ${dev.user_code} — waiting for approval...`;
-      }
-
-      const conn = await DB.waitForDeviceCodeAuthorization({
-        clientId: creds.clientId,
-        clientSecret: creds.clientSecret,
-        deviceCode: dev.device_code,
-        interval: dev.interval,
-        shouldStop: () => myRun !== activeAuthRunToken || Boolean(googleAuthOverlay && googleAuthOverlay.hidden),
-      });
-      await applyConnectedDriveSession(conn);
-    } catch (err) {
-      if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = 'Device Error';
-        authClientCheckBadge.className = 'compute-pill err';
-      }
-      if (googleAuthStatus) googleAuthStatus.textContent = 'Device Code connection failed.';
-      if (googleAuthError) {
-        googleAuthError.hidden = false;
-        googleAuthError.textContent = err?.message || String(err);
+      if (err?.gisPopupBlocked || preparedFallbackUrl) {
+        wireFallbackRedirectControls(preparedFallbackUrl, creds.clientId);
       }
       renderDriveStorageDashboardUI();
     } finally {
@@ -7786,7 +7756,7 @@
   async function handleGoogleSignOutClick() {
     activeAuthRunToken += 1;
     if (!DB.isAuthenticated() && state.driveLocalMode) {
-      showGoogleAuthGate('Enter Client ID & Client Secret to connect Google Drive');
+      showGoogleAuthGate('Enter your Client ID to connect Google Drive');
       return;
     }
     if (state.anim) {
@@ -7798,7 +7768,6 @@
     }
     stopDriveAutoSync();
     await DB.signOut();
-    if (googleClientSecretInput) googleClientSecretInput.value = '';
     if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
     state.projects = [];
     state.savedFiles = [];
@@ -7812,7 +7781,7 @@
     state.driveLocalMode = false;
     renderProjectsList();
     renderSavedFilesLibrary();
-    showGoogleAuthGate('Signed out cleanly. Enter Client ID & Client Secret to reconnect.');
+    showGoogleAuthGate('Signed out cleanly. Enter your Client ID to reconnect.');
   }
 
   function wireCollapsibleSection(toggleBtn, bodyEl, chevronEl, options = {}) {
@@ -7853,34 +7822,61 @@
       scanCloudAndBrowserEnvironment();
     });
   }
-  if (toggleSecretVisBtn && googleClientSecretInput) {
-    toggleSecretVisBtn.addEventListener('click', () => {
-      const showing = googleClientSecretInput.type === 'text';
-      googleClientSecretInput.type = showing ? 'password' : 'text';
-      toggleSecretVisBtn.textContent = showing ? 'Show' : 'Hide';
+  async function copyTextReliable(textVal, btnEl, defaultLabel) {
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(textVal);
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = textVal;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {}
+    }
+    if (copied && btnEl) {
+      btnEl.textContent = 'Copied!';
+      setTimeout(() => {
+        btnEl.textContent = defaultLabel;
+      }, 1600);
+    }
+  }
+
+  if (copyRedirectUriBtn) {
+    copyRedirectUriBtn.addEventListener('click', () => {
+      copyTextReliable(DB.getOriginUrl(), copyRedirectUriBtn, 'Copy Origin');
     });
   }
-  if (copyRedirectUriBtn) {
-    copyRedirectUriBtn.addEventListener('click', async () => {
-      const uri = DB.getRedirectUri();
-      try {
-        await navigator.clipboard.writeText(uri);
-        copyRedirectUriBtn.textContent = 'Copied!';
-        setTimeout(() => {
-          copyRedirectUriBtn.textContent = 'Copy';
-        }, 1600);
-      } catch (_) {}
+  if (authOriginCode) {
+    authOriginCode.addEventListener('click', () => {
+      copyTextReliable(DB.getOriginUrl(), copyRedirectUriBtn, 'Copy Origin');
+    });
+  }
+  if (copyCallbackUriBtn) {
+    copyCallbackUriBtn.addEventListener('click', () => {
+      copyTextReliable(DB.getRedirectUri(), copyCallbackUriBtn, 'Copy URL');
+    });
+  }
+  if (authCallbackCode) {
+    authCallbackCode.addEventListener('click', () => {
+      copyTextReliable(DB.getRedirectUri(), copyCallbackUriBtn, 'Copy URL');
     });
   }
   if (googleSaveClientIdBtn) {
     googleSaveClientIdBtn.addEventListener('click', () => {
       const idVal = googleClientIdInput ? googleClientIdInput.value.trim() : '';
-      const secVal = googleClientSecretInput ? googleClientSecretInput.value.trim() : '';
-      const check = validateOAuthCredentials(idVal, secVal);
+      const check = validateOAuthCredentials(idVal);
       DB.setConfiguredClientId(idVal);
-      DB.setConfiguredClientSecret(secVal);
       if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = check.valid ? 'Keys Verified ✓' : 'Check Keys';
+        authClientCheckBadge.textContent = check.valid ? 'Client ID Verified ✓' : 'Check Client ID';
         authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
       }
       if (googleAuthError) googleAuthError.hidden = true;
@@ -7892,9 +7888,6 @@
   if (googleConnectBtn) {
     googleConnectBtn.addEventListener('click', handleGoogleConnectClick);
   }
-  if (googleDeviceConnectBtn) {
-    googleDeviceConnectBtn.addEventListener('click', handleGoogleDeviceConnectClick);
-  }
   if (enterLocalModeBtn) {
     enterLocalModeBtn.addEventListener('click', () => {
       activeAuthRunToken += 1;
@@ -7905,7 +7898,7 @@
   if (driveSyncNowBtn) {
     driveSyncNowBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect with Client ID & Client Secret first');
+        showGoogleAuthGate('Enter your Client ID to connect Google Drive');
         return;
       }
       syncPlatformToDriveNow('manual-sync');
@@ -7914,7 +7907,7 @@
   if (driveDashboardSyncBtn) {
     driveDashboardSyncBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect with Client ID & Client Secret first');
+        showGoogleAuthGate('Enter your Client ID to connect Google Drive');
         return;
       }
       syncPlatformToDriveNow('manual-dashboard-sync');
@@ -7923,7 +7916,7 @@
   if (drivePingBtn) {
     drivePingBtn.addEventListener('click', async () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Enter Client ID & Client Secret to connect and ping Drive');
+        showGoogleAuthGate('Enter your Client ID to connect and ping Drive');
         return;
       }
       if (drivePingDetail) drivePingDetail.textContent = 'Sending daily ping check...';
@@ -7936,18 +7929,18 @@
   }
 
   // =========================================================================
-  // Application Boot (Zero Local Storage · Cloud Scan + Client ID & Secret Gate)
+  // Application Boot (Zero Local Storage · Cloud Scan + Client ID Gate)
   // =========================================================================
   async function initApp() {
     await DB.purgeLegacyLocalStorage();
     if (authOriginCode) {
-      authOriginCode.textContent = DB.getRedirectUri();
+      authOriginCode.textContent = DB.getOriginUrl();
+    }
+    if (authCallbackCode) {
+      authCallbackCode.textContent = DB.getRedirectUri();
     }
     if (googleClientIdInput) {
       googleClientIdInput.value = DB.getConfiguredClientId();
-    }
-    if (googleClientSecretInput) {
-      googleClientSecretInput.value = DB.getConfiguredClientSecret();
     }
     await scanCloudAndBrowserEnvironment();
     setInterval(() => {
@@ -7962,9 +7955,34 @@
     }, 3000);
 
     // Automatically restore Drive connection if returning from Same-Tab OAuth redirect or page reload
+    const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const returnedFromOAuth = Boolean(urlParams && urlParams.get('oauth_connected') === '1');
+    if (returnedFromOAuth && typeof window !== 'undefined' && window.history?.replaceState) {
+      urlParams.delete('oauth_connected');
+      const cleanQs = urlParams.toString();
+      const cleanUrl = `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
     const restored = await DB.restoreServerOAuthSession();
-    if (restored && restored.ping?.responding) {
-      await applyConnectedDriveSession(restored).catch(() => showGoogleAuthGate());
+    if (restored?.restoreError) {
+      showGoogleAuthGate('Post-login Google Drive verification failed:', restored.restoreError);
+    } else if (restored && restored.ping?.responding) {
+      try {
+        await applyConnectedDriveSession(restored);
+      } catch (err) {
+        showGoogleAuthGate('Drive connected, but workspace opening hit an error:', err?.message || String(err));
+      }
+    } else if (restored) {
+      showGoogleAuthGate(
+        'Signed in to Google, but Drive ping failed:',
+        restored.ping?.message || 'Google Drive API did not respond cleanly.'
+      );
+    } else if (returnedFromOAuth) {
+      showGoogleAuthGate(
+        'Returned from Google confirmation, but no active Drive session was found:',
+        'Ensure cookies/session are intact or server did not restart cleanly before clicking Connect Google Drive (Web) again.'
+      );
     } else {
       showGoogleAuthGate();
     }

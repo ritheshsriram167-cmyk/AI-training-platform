@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI Training Platform · Neural, Chatbot &amp; Image Compression</title>
   <link rel="stylesheet" href="styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body class="project-created left-sidebar-open sidebar-open">
   <div id="app">
@@ -1066,50 +1067,56 @@
     </div>
   </div>
 
-  <!-- Client ID & Client Secret Only Authentication + Kaggle Web / Device Flow Drive Connection -->
+  <!-- Client ID Only Google Drive Authentication + Kaggle/Desktop OAuth & 10-Min Drive Storage Sync -->
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
         <div class="auth-title-wrap">
-          <h2 id="google-auth-title" class="modal-title">Connect Google Drive (Client ID &amp; Client Secret)</h2>
-          <span class="auth-subtitle">Enter only Client ID + Client Secret · Works on Kaggle Tunnels &amp; Desktop · Syncs every 10 minutes</span>
+          <h2 id="google-auth-title" class="modal-title">Connect with Google (Client ID Only)</h2>
+          <span class="auth-subtitle">Enter only your Client ID · No Client Secret needed · Syncs to Google Drive every 10 minutes</span>
         </div>
-        <span id="auth-client-check-badge" class="compute-pill">Enter Client ID &amp; Secret</span>
+        <span id="auth-client-check-badge" class="compute-pill">Enter Client ID</span>
       </div>
 
       <div class="auth-grid-row">
         <div class="auth-env-box">
           <div class="compute-head">
-            <span class="option-label">1. First: Fix Gmail Block &amp; Redirect URL</span>
-            <span class="compute-pill">Google Cloud Console</span>
+            <span class="option-label">1. Google Cloud Setup</span>
+            <span class="compute-pill">3 Quick Steps</span>
           </div>
           <div class="muted-note auth-steps-note">
             1. Enable <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Google Drive API</a>.<br />
-            2. Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a> &rarr; <strong>+ ADD USERS</strong> &rarr; add your Gmail.<br />
-            3. On Google's warning screen, click <strong>Advanced &rarr; Go to app (unsafe) &rarr; Continue</strong>.
+            2. Add your Gmail under <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a> &rarr; <strong>Save</strong>.<br />
+            3. On Google's warning screen, click <strong>Advanced &rarr; Go to app (unsafe) &rarr; Continue</strong> &amp; tick the Drive box.
           </div>
         </div>
 
         <div class="auth-env-box">
           <div class="compute-head">
-            <span class="option-label">2. Kaggle / Local URL Setup (2 Options)</span>
+            <span class="option-label">2. Copy App URL to Credentials</span>
             <code id="auth-env-badge" class="compute-pill">Scanning...</code>
           </div>
           <div class="muted-note auth-steps-note">
-            <strong>Option A (Web Client):</strong> Copy this Redirect URI into <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Credentials</a>:<br />
-            <code id="auth-origin-code">http://localhost:8765/api/oauth/callback</code>
-            <button id="copy-redirect-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Redirect URI">Copy</button><br />
-            <strong>Option B (Zero URL on Kaggle!):</strong> Create Client type <strong>TVs &amp; Limited Input devices</strong> &amp; click <em>Device Code Connect</em> below.
+            Paste into <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link"><strong>Authorized JavaScript origins</strong></a> (first box — no path/slash):
+            <div class="auth-copy-bar">
+              <code id="auth-origin-code" class="auth-highlight-code" title="Click to copy JavaScript Origin">http://localhost:8765</code>
+              <button id="copy-redirect-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Authorized JavaScript Origin">Copy Origin</button>
+            </div>
+            Same-Tab Redirect fallback (<em>Authorized redirect URIs</em>):
+            <div class="auth-copy-bar">
+              <code id="auth-callback-code" class="auth-highlight-code auth-highlight-sub" title="Click to copy Redirect URI">http://localhost:8765/api/oauth/callback</code>
+              <button id="copy-callback-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Authorized Redirect URI">Copy URL</button>
+            </div>
           </div>
         </div>
       </div>
 
       <div id="auth-env-summary" class="muted-note">Scanning CPU, GPU, VRAM and storage...</div>
 
-      <!-- ONLY TWO INPUTS: Client ID + Client Secret -->
-      <div class="auth-creds-grid">
-        <div class="modal-field">
-          <label class="section-label" for="google-client-id-input">Client ID</label>
+      <!-- ONLY ONE INPUT: Client ID -->
+      <div class="modal-field">
+        <label class="section-label" for="google-client-id-input">Google OAuth Client ID</label>
+        <div class="upload-row">
           <input
             id="google-client-id-input"
             class="text-input"
@@ -1117,55 +1124,27 @@
             placeholder="xxxx.apps.googleusercontent.com"
             autocomplete="off"
           />
-        </div>
-
-        <div class="modal-field">
-          <label class="section-label" for="google-client-secret-input">Client Secret</label>
-          <div class="upload-row">
-            <input
-              id="google-client-secret-input"
-              class="text-input"
-              type="password"
-              placeholder="GOCSPX-xxxxxxxxxxxxxxxx"
-              autocomplete="off"
-            />
-            <button id="toggle-secret-vis-btn" type="button" class="clear-btn env-rescan-btn" title="Show or hide Client Secret">Show</button>
-            <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify</button>
-          </div>
+          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify</button>
         </div>
       </div>
 
-      <!-- Live Consent Link / Device Code Helper Box (Shown during active connection) -->
+      <!-- Redirect / Same-Tab Helper Box (Shown when popup is blocked or Redirect fallback is triggered) -->
       <div id="google-auth-live-box" class="auth-live-box" hidden>
         <div id="web-auth-fallback-row" class="auth-live-row" hidden>
-          <span class="muted-note">If the Google consent tab did not open automatically:</span>
+          <span class="muted-note">If the Google popup was blocked, sign in via OAuth Redirect (paste <em>Copy URL</em> into Authorized redirect URIs):</span>
           <div class="env-head-actions">
             <a id="web-auth-fallback-link" href="#" target="_blank" rel="noopener noreferrer" class="secondary-btn auth-save-id-btn">Open Google Tab</a>
-            <button id="web-auth-sametab-btn" type="button" class="clear-btn env-rescan-btn">Open Here (Same Tab)</button>
-          </div>
-        </div>
-        <div id="device-flow-row" class="auth-live-row" hidden>
-          <div class="device-code-banner">
-            <span class="muted-note">1. Open Google Device Activation &amp; sign in:</span>
-            <a id="device-verify-link" href="https://www.google.com/device" target="_blank" rel="noopener noreferrer" class="auth-link">https://www.google.com/device</a>
-          </div>
-          <div class="device-code-banner">
-            <span class="muted-note">2. Enter this exact code:</span>
-            <code id="device-user-code" class="device-user-code">---- ----</code>
-            <button id="device-copy-code-btn" type="button" class="clear-btn copy-uri-btn">Copy Code</button>
+            <button id="web-auth-sametab-btn" type="button" class="secondary-btn auth-save-id-btn">Open Here (Same Tab)</button>
           </div>
         </div>
       </div>
 
-      <div id="google-auth-status" class="muted-note">Enter only your Client ID and Client Secret, then choose Web Connect or Device Code</div>
+      <div id="google-auth-status" class="muted-note">Enter your Client ID above and click Connect with Google</div>
       <div id="google-auth-error" class="limit-alert" hidden></div>
 
-      <div class="modal-actions auth-actions auth-btn-triple">
+      <div class="modal-actions auth-actions auth-btn-pair">
         <button id="google-connect-btn" type="button" class="google-connect-btn">
-          <span>Connect Google Drive (Web)</span>
-        </button>
-        <button id="google-device-connect-btn" type="button" class="secondary-btn auth-device-btn">
-          Device Code (No URL Needed)
+          <span>Connect with Google</span>
         </button>
         <button id="enter-local-mode-btn" type="button" class="secondary-btn auth-local-btn">
           Run Locally Only
