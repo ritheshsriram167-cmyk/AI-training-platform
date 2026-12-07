@@ -1,0 +1,282 @@
+"""Zero-dependency HTTP launcher and Kaggle/Cloud Hardware Environment Scanner.
+
+Usage:
+  python server.py --host 0.0.0.0 --port 8765
+"""
+
+import argparse
+import ctypes
+from http.server import SimpleHTTPRequestHandler
+import json
+import mimetypes
+import os
+import platform
+import shutil
+import socketserver
+import subprocess
+import sys
+import threading
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def detect_environment_name():
+    if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or os.path.exists("/kaggle/working"):
+        return "Kaggle Notebook Cloud"
+    if os.environ.get("COLAB_GPU") or os.environ.get("COLAB_RELEASE_TAG"):
+        return "Google Colab Cloud"
+    if os.path.exists("/.dockerenv"):
+        return f"Docker Linux ({platform.machine()})"
+    return f"Local {platform.system()} ({platform.machine()})"
+
+
+def detect_system_memory_mb():
+    try:
+        if sys.platform.startswith("linux") and os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        return round(kb / 1024)
+        if os.name == "nt":
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / (1024 * 1024))
+    except Exception:
+        pass
+    return 0
+
+
+def detect_cpu_model():
+    try:
+        if sys.platform.startswith("linux") and os.path.exists("/proc/cpuinfo"):
+            with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.lower().startswith("model name"):
+                        return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return platform.processor() or f"{platform.machine()} CPU"
+
+
+def detect_gpu_info():
+    gpu = {
+        "available": False,
+        "count": 0,
+        "name": "None detected (Browser WebGL/WebGPU fallback)",
+        "vramTotalMB": 0,
+        "vramFreeMB": 0,
+        "gpuCores": 0,
+        "smCount": 0,
+        "source": "none",
+    }
+
+    # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows)
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            lines = [ln.strip() for ln in proc.stdout.strip().splitlines() if ln.strip()]
+            first_parts = [p.strip() for p in lines[0].split(",")]
+            total_vram = 0
+            free_vram = 0
+            for ln in lines:
+                parts = [p.strip() for p in ln.split(",")]
+                if len(parts) >= 3:
+                    try:
+                        total_vram += int(float(parts[1]))
+                        free_vram += int(float(parts[2]))
+                    except ValueError:
+                        pass
+            gpu["available"] = True
+            gpu["count"] = len(lines)
+            gpu["name"] = first_parts[0] if first_parts else "NVIDIA CUDA GPU"
+            gpu["vramTotalMB"] = total_vram
+            gpu["vramFreeMB"] = free_vram
+            gpu["source"] = "nvidia-smi"
+    except Exception:
+        pass
+
+    # 2. Enrich CUDA SM / core estimate if PyTorch is installed in runtime (e.g. Kaggle/Colab)
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            sm_count = int(getattr(props, "multi_processor_count", 0) or 0)
+            major = int(getattr(props, "major", 7) or 7)
+            # Standard cores per SM: Volta/Turing(7.x)=64, Ampere(8.0)=64, Ampere(8.6+/8.9)=128, Hopper(9.0)=128
+            cores_per_sm = 128 if (major >= 9 or (major == 8 and getattr(props, "minor", 0) >= 6)) else 64
+            gpu["available"] = True
+            gpu["count"] = max(gpu["count"], int(torch.cuda.device_count()))
+            if gpu["source"] == "none":
+                gpu["name"] = str(torch.cuda.get_device_name(0))
+                gpu["vramTotalMB"] = round(props.total_memory / (1024 * 1024))
+                gpu["source"] = "torch.cuda"
+            gpu["smCount"] = sm_count
+            gpu["gpuCores"] = sm_count * cores_per_sm * gpu["count"] if sm_count > 0 else 0
+    except Exception:
+        pass
+
+    return gpu
+
+
+def compute_core_split(total_cores):
+    total = max(1, int(total_cores or 4))
+    animation_cores = 2 if total >= 5 else 1
+    offload_cores = 2 if total >= 8 else (1 if total >= 4 else 0)
+    training_cores = max(1, total - animation_cores - offload_cores)
+    return {
+        "totalCores": total,
+        "animationCores": animation_cores,
+        "offloadCores": offload_cores,
+        "trainingCores": training_cores,
+    }
+
+
+def scan_environment():
+    total_cores = os.cpu_count() or 4
+    target_path = "/kaggle/working" if os.path.exists("/kaggle/working") else APP_DIR
+    try:
+        du = shutil.disk_usage(target_path)
+        storage = {
+            "path": target_path,
+            "totalBytes": int(du.total),
+            "usedBytes": int(du.used),
+            "freeBytes": int(du.free),
+            "freeGB": round(du.free / (1024 ** 3), 2),
+            "totalGB": round(du.total / (1024 ** 3), 2),
+        }
+    except Exception:
+        storage = {"path": target_path, "totalBytes": 0, "usedBytes": 0, "freeBytes": 0, "freeGB": 0, "totalGB": 0}
+
+    return {
+        "ok": True,
+        "source": "python-env-scanner",
+        "environment": detect_environment_name(),
+        "isCloud": bool(
+            os.environ.get("KAGGLE_KERNEL_RUN_TYPE")
+            or os.path.exists("/kaggle/working")
+            or os.environ.get("COLAB_GPU")
+            or os.path.exists("/.dockerenv")
+        ),
+        "cpu": {
+            "totalCores": total_cores,
+            "model": detect_cpu_model(),
+            "memoryTotalMB": detect_system_memory_mb(),
+        },
+        "gpu": detect_gpu_info(),
+        "storage": storage,
+        "allocation": compute_core_split(total_cores),
+    }
+
+
+class PlatformRequestHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=APP_DIR, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        super().end_headers()
+
+    def guess_type(self, path):
+        if path.endswith(".js") or path.endswith(".mjs"):
+            return "application/javascript; charset=utf-8"
+        if path.endswith(".css"):
+            return "text/css; charset=utf-8"
+        mime, _ = mimetypes.guess_type(path)
+        return mime or "application/octet-stream"
+
+    def do_GET(self):
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path == "/api/env" or clean_path.endswith("/api/env"):
+            payload = json.dumps(scan_environment()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if clean_path == "/api/health" or clean_path.endswith("/api/health"):
+            payload = json.dumps({"ok": True, "service": "ai-training-platform"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        return super().do_GET()
+
+    def log_message(self, format, *args):
+        # Quiet clean request logging unless needed
+        pass
+
+
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def start_background(host="0.0.0.0", port=8765):
+    server = ThreadedHTTPServer((host, port), PlatformRequestHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AI Training Platform Server & Cloud Hardware Scanner")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
+    parser.add_argument("--scan-only", action="store_true", help="Print detected hardware JSON and exit")
+    args = parser.parse_args()
+
+    if args.scan_only:
+        print(json.dumps(scan_environment(), indent=2))
+        return
+
+    env = scan_environment()
+    print(f"[AI Training Platform] Environment: {env['environment']}")
+    print(
+        f"[Hardware] CPU={env['cpu']['totalCores']} cores "
+        f"(Anim={env['allocation']['animationCores']}, "
+        f"Offload={env['allocation']['offloadCores']}, "
+        f"Train={env['allocation']['trainingCores']}) | "
+        f"GPU={env['gpu']['name']} ({env['gpu']['vramTotalMB']} MB VRAM) | "
+        f"Storage Free={env['storage']['freeGB']} GB"
+    )
+    print(f"[Server] Serving on http://localhost:{args.port} (bind {args.host}:{args.port})")
+
+    with ThreadedHTTPServer((args.host, args.port), PlatformRequestHandler) as httpd:
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[Server] Shutting down cleanly.")
+
+
+if __name__ == "__main__":
+    main()

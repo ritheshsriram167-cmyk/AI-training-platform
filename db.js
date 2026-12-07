@@ -1,0 +1,656 @@
+/**
+ * Personal Google Drive Database & OAuth 2.0 Client (Zero Local Persistence / Zero Backend)
+ * Replaces local IndexedDB/localStorage project/file storage with private user Google Drive folders:
+ *   NeuralPlatform_DB/
+ *     meta.json
+ *     projects/proj_<id>.json
+ *     datasets/file_<id>.json
+ *     logs/checkpoint_recovery.json
+ *     logs/status_logs_10min.json
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.NeuralDB = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+  const globalScope =
+    typeof globalThis !== 'undefined'
+      ? globalThis
+      : typeof window !== 'undefined'
+        ? window
+        : {};
+
+  const LEGACY_DB_NAME = 'NeuralNetSimDB';
+  const LEGACY_SYNC_KEY = 'nn_sim_sync_recovery_v1';
+  const CLIENT_ID_SESSION_KEY = 'nn_oauth_client_id_cfg';
+
+  const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+  const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+  const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
+  const DEFAULT_SCOPES =
+    'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+
+  let customTransport = null; // Optional fetch/OAuth mock override for tests
+  let accessToken = '';
+  let tokenExpiresAt = 0;
+  let currentUser = null;
+  let driveQuota = { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
+  let activeClientId = '';
+  let appFolderName = 'NeuralPlatform_DB';
+
+  const folderIds = {
+    root: null,
+    projects: null,
+    datasets: null,
+    logs: null,
+  };
+
+  // Cache filename -> drive fileId per folder key
+  const fileIndex = {
+    root: new Map(),
+    projects: new Map(),
+    datasets: new Map(),
+    logs: new Map(),
+  };
+
+  // In-memory snapshot of Drive meta & recent logs for zero-latency reads
+  let cachedMeta = Object.create(null);
+  let cachedRecovery = null;
+  let cachedLogs = [];
+  let writeChain = Promise.resolve();
+
+  function enqueueWrite(fn) {
+    const next = writeChain.then(fn, fn);
+    writeChain = next.catch(() => {});
+    return next;
+  }
+
+  function getFetchFn() {
+    if (customTransport && typeof customTransport.fetch === 'function') {
+      return customTransport.fetch;
+    }
+    return typeof fetch === 'function' ? fetch.bind(globalThis) : null;
+  }
+
+  function getConfiguredClientId() {
+    if (activeClientId) return activeClientId;
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.search) {
+        const params = new URLSearchParams(window.location.search);
+        const qId = (params.get('client_id') || '').trim();
+        if (qId) return qId;
+      }
+    } catch (_) {}
+    if (globalScope.GDRIVE_APP_CONFIG?.defaultClientId) {
+      return String(globalScope.GDRIVE_APP_CONFIG.defaultClientId).trim();
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const sId = sessionStorage.getItem(CLIENT_ID_SESSION_KEY);
+        if (sId) return sId.trim();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function setConfiguredClientId(clientId) {
+    activeClientId = String(clientId || '').trim();
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        if (activeClientId) sessionStorage.setItem(CLIENT_ID_SESSION_KEY, activeClientId);
+        else sessionStorage.removeItem(CLIENT_ID_SESSION_KEY);
+      }
+    } catch (_) {}
+    return activeClientId;
+  }
+
+  /** Removes any legacy local system IndexedDB or localStorage state completely. */
+  async function purgeLegacyLocalStorage() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(LEGACY_SYNC_KEY);
+      }
+    } catch (_) {}
+    try {
+      if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+        await new Promise((resolve) => {
+          const req = indexedDB.deleteDatabase(LEGACY_DB_NAME);
+          req.onsuccess = () => resolve(true);
+          req.onerror = () => resolve(false);
+          req.onblocked = () => resolve(false);
+        });
+      }
+    } catch (_) {}
+  }
+
+  function isAuthenticated() {
+    return Boolean(accessToken && currentUser && currentUser.email);
+  }
+
+  function getCurrentUser() {
+    return currentUser ? { ...currentUser } : null;
+  }
+
+  function getDriveQuota() {
+    return { ...driveQuota };
+  }
+
+  function resetMemoryState() {
+    accessToken = '';
+    tokenExpiresAt = 0;
+    currentUser = null;
+    driveQuota = { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
+    folderIds.root = null;
+    folderIds.projects = null;
+    folderIds.datasets = null;
+    folderIds.logs = null;
+    fileIndex.root.clear();
+    fileIndex.projects.clear();
+    fileIndex.datasets.clear();
+    fileIndex.logs.clear();
+    cachedMeta = Object.create(null);
+    cachedRecovery = null;
+    cachedLogs = [];
+  }
+
+  function validateAuthHeader() {
+    if (!accessToken) {
+      throw new Error('Not signed in to Google Drive');
+    }
+    return { Authorization: `Bearer ${accessToken}` };
+  }
+
+  async function driveJsonFetch(url, options = {}) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+    const headers = {
+      ...validateAuthHeader(),
+      ...(options.headers || {}),
+    };
+    const res = await fetchFn(url, { ...options, headers });
+    if (res.status === 401) {
+      resetMemoryState();
+      throw new Error('Google Drive session expired. Please reconnect with Google.');
+    }
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Google Drive API error (${res.status}): ${txt.slice(0, 220)}`);
+    }
+    const ct = res.headers?.get?.('content-type') || '';
+    if (res.status === 204) return null;
+    if (ct.includes('application/json') || !options.expectText) {
+      return res.json();
+    }
+    return res.text();
+  }
+
+  function escapeDriveQuery(val) {
+    return String(val || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  }
+
+  async function listFolderFiles(parentId, mimeFilter = null) {
+    const qParts = [`'${escapeDriveQuery(parentId)}' in parents`, 'trashed = false'];
+    if (mimeFilter) {
+      qParts.push(`mimeType = '${escapeDriveQuery(mimeFilter)}'`);
+    }
+    const items = [];
+    let pageToken = '';
+    do {
+      const params = new URLSearchParams({
+        q: qParts.join(' and '),
+        fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime)',
+        pageSize: '100',
+        spaces: 'drive',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const data = await driveJsonFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
+      if (Array.isArray(data?.files)) items.push(...data.files);
+      pageToken = data?.nextPageToken || '';
+    } while (pageToken);
+    return items;
+  }
+
+  async function findOrCreateFolder(name, parentId = null) {
+    const qParts = [
+      `name = '${escapeDriveQuery(name)}'`,
+      `mimeType = 'application/vnd.google-apps.folder'`,
+      'trashed = false',
+    ];
+    if (parentId) {
+      qParts.push(`'${escapeDriveQuery(parentId)}' in parents`);
+    } else {
+      qParts.push(`'root' in parents`);
+    }
+    const params = new URLSearchParams({
+      q: qParts.join(' and '),
+      fields: 'files(id,name)',
+      pageSize: '5',
+      spaces: 'drive',
+    });
+    const searchRes = await driveJsonFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
+    if (Array.isArray(searchRes?.files) && searchRes.files.length > 0) {
+      return searchRes.files[0].id;
+    }
+
+    const body = {
+      name,
+      mimeType: 'application/vnd.google-apps.folder',
+      ...(parentId ? { parents: [parentId] } : {}),
+    };
+    const created = await driveJsonFetch(`${DRIVE_API_BASE}/files?fields=id,name`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return created.id;
+  }
+
+  async function ensureFolderTree() {
+    if (!accessToken) throw new Error('Google OAuth token missing');
+    if (folderIds.root && folderIds.projects && folderIds.datasets && folderIds.logs) {
+      return folderIds;
+    }
+    const rootName =
+      globalScope.GDRIVE_APP_CONFIG?.appFolderName || appFolderName || 'NeuralPlatform_DB';
+    folderIds.root = await findOrCreateFolder(rootName, null);
+    const [projId, dataId, logsId] = await Promise.all([
+      findOrCreateFolder('projects', folderIds.root),
+      findOrCreateFolder('datasets', folderIds.root),
+      findOrCreateFolder('logs', folderIds.root),
+    ]);
+    folderIds.projects = projId;
+    folderIds.datasets = dataId;
+    folderIds.logs = logsId;
+
+    // Warm folder indexes cleanly
+    const [rootFiles, projFiles, dataFiles, logFiles] = await Promise.all([
+      listFolderFiles(folderIds.root),
+      listFolderFiles(folderIds.projects),
+      listFolderFiles(folderIds.datasets),
+      listFolderFiles(folderIds.logs),
+    ]);
+
+    fileIndex.root.clear();
+    fileIndex.projects.clear();
+    fileIndex.datasets.clear();
+    fileIndex.logs.clear();
+
+    for (const f of rootFiles) {
+      if (f.mimeType !== 'application/vnd.google-apps.folder') fileIndex.root.set(f.name, f.id);
+    }
+    for (const f of projFiles) fileIndex.projects.set(f.name, f.id);
+    for (const f of dataFiles) fileIndex.datasets.set(f.name, f.id);
+    for (const f of logFiles) fileIndex.logs.set(f.name, f.id);
+
+    return folderIds;
+  }
+
+  async function downloadJsonFile(fileId) {
+    if (!fileId) return null;
+    return driveJsonFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`);
+  }
+
+  async function upsertJsonFile(folderKey, filename, payloadObj, options = {}) {
+    await ensureFolderTree();
+    const parentId = folderIds[folderKey];
+    const indexMap = fileIndex[folderKey];
+    const existingId = indexMap.get(filename);
+    const jsonBody = JSON.stringify(payloadObj);
+
+    const metadata = existingId
+      ? { name: filename, mimeType: 'application/json' }
+      : { name: filename, parents: [parentId], mimeType: 'application/json' };
+
+    const boundary = `nn_drive_boundary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const multipartBody =
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${jsonBody}\r\n` +
+      `--${boundary}--`;
+
+    const url = existingId
+      ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,name,modifiedTime`
+      : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,modifiedTime`;
+
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+
+    const res = await fetchFn(url, {
+      method: existingId ? 'PATCH' : 'POST',
+      keepalive: Boolean(options.keepalive && multipartBody.length < 60000),
+      headers: {
+        ...validateAuthHeader(),
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    });
+
+    if (res.status === 401) {
+      resetMemoryState();
+      throw new Error('Google session expired');
+    }
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Drive upload failed (${res.status}): ${txt.slice(0, 180)}`);
+    }
+    const saved = await res.json();
+    if (saved?.id) indexMap.set(filename, saved.id);
+    return saved;
+  }
+
+  async function deleteIndexedFile(folderKey, filename) {
+    await ensureFolderTree();
+    const indexMap = fileIndex[folderKey];
+    const fileId = indexMap.get(filename);
+    if (!fileId) return false;
+    await driveJsonFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
+      method: 'DELETE',
+    });
+    indexMap.delete(filename);
+    return true;
+  }
+
+  /**
+   * Triggers Google Identity Services OAuth popup ("Connect with Google") without password entry,
+   * then identifies the user email/profile and initializes NeuralPlatform_DB inside Google Drive.
+   */
+  async function connectWithGoogle(options = {}) {
+    const clientId = setConfiguredClientId(options.clientId || getConfiguredClientId());
+    if (!clientId && !customTransport) {
+      throw new Error('Google OAuth Client ID is required. Enter your *.apps.googleusercontent.com Client ID in Setup.');
+    }
+
+    let tokenRes = null;
+    if (customTransport && typeof customTransport.requestToken === 'function') {
+      tokenRes = await customTransport.requestToken({ clientId, scope: DEFAULT_SCOPES });
+    } else {
+      if (!globalScope.google?.accounts?.oauth2?.initTokenClient) {
+        throw new Error(
+          'Google Identity Services script failed to load (offline or blocked). Check internet access and reload.'
+        );
+      }
+      const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
+      tokenRes = await new Promise((resolve, reject) => {
+        try {
+          const client = globalScope.google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope: scopes,
+            prompt: options.prompt ?? 'select_account',
+            callback: (resp) => {
+              if (!resp || resp.error) {
+                reject(new Error(resp?.error_description || resp?.error || 'Google authentication cancelled'));
+                return;
+              }
+              resolve(resp);
+            },
+            error_callback: (err) => {
+              reject(new Error(err?.message || 'Google authentication popup error or blocked'));
+            },
+          });
+          client.requestAccessToken({ prompt: options.prompt ?? '' });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+
+    accessToken = tokenRes.access_token;
+    tokenExpiresAt = Date.now() + (Number(tokenRes.expires_in) || 3500) * 1000;
+
+    // Fetch user identity & Google Drive storage quota
+    const [profile, about] = await Promise.all([
+      driveJsonFetch(USERINFO_URL),
+      driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`),
+    ]);
+
+    currentUser = {
+      email: profile?.email || about?.user?.emailAddress || 'google-user',
+      name: profile?.name || about?.user?.displayName || profile?.email || 'Google User',
+      picture: profile?.picture || about?.user?.photoLink || '',
+      sub: profile?.sub || '',
+    };
+
+    const sq = about?.storageQuota || {};
+    const limitBytes = Number(sq.limit) || 0;
+    const usageBytes = Number(sq.usage) || 0;
+    driveQuota = {
+      limitBytes,
+      usageBytes,
+      freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
+    };
+
+    await ensureFolderTree();
+    await purgeLegacyLocalStorage();
+
+    // Preload meta, recovery checkpoint, and recent logs cleanly
+    await Promise.all([loadMetaSnapshot(), loadRecoveryFromDrive(), loadLogsFromDrive()]);
+
+    return {
+      user: getCurrentUser(),
+      quota: getDriveQuota(),
+      folderId: folderIds.root,
+    };
+  }
+
+  async function refreshDriveQuota() {
+    if (!accessToken) return getDriveQuota();
+    const about = await driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota`);
+    const sq = about?.storageQuota || {};
+    const limitBytes = Number(sq.limit) || 0;
+    const usageBytes = Number(sq.usage) || 0;
+    driveQuota = {
+      limitBytes,
+      usageBytes,
+      freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
+    };
+    return getDriveQuota();
+  }
+
+  async function signOut() {
+    const tok = accessToken;
+    resetMemoryState();
+    try {
+      if (tok && globalScope.google?.accounts?.oauth2?.revoke) {
+        await new Promise((resolve) => globalScope.google.accounts.oauth2.revoke(tok, resolve));
+      }
+    } catch (_) {}
+    await purgeLegacyLocalStorage();
+  }
+
+  async function loadMetaSnapshot() {
+    const id = fileIndex.root.get('meta.json');
+    if (!id) {
+      cachedMeta = Object.create(null);
+      return cachedMeta;
+    }
+    const data = await downloadJsonFile(id).catch(() => null);
+    cachedMeta = data && typeof data === 'object' ? { ...data } : Object.create(null);
+    return cachedMeta;
+  }
+
+  async function loadRecoveryFromDrive() {
+    const id = fileIndex.logs.get('checkpoint_recovery.json');
+    if (!id) {
+      cachedRecovery = null;
+      return null;
+    }
+    cachedRecovery = await downloadJsonFile(id).catch(() => null);
+    return cachedRecovery;
+  }
+
+  async function loadLogsFromDrive() {
+    const id = fileIndex.logs.get('status_logs_10min.json');
+    if (!id) {
+      cachedLogs = [];
+      return cachedLogs;
+    }
+    const data = await downloadJsonFile(id).catch(() => null);
+    cachedLogs = Array.isArray(data?.entries) ? data.entries : [];
+    return cachedLogs;
+  }
+
+  async function openDB() {
+    if (!isAuthenticated()) return null;
+    return ensureFolderTree();
+  }
+
+  async function getAllProjects() {
+    if (!isAuthenticated()) return [];
+    await ensureFolderTree();
+    const entries = Array.from(fileIndex.projects.entries()).filter(([name]) =>
+      name.startsWith('proj_') && name.endsWith('.json')
+    );
+    const loaded = await Promise.all(entries.map(([, id]) => downloadJsonFile(id).catch(() => null)));
+    const rows = loaded.filter((r) => r && r.id);
+    rows.sort((a, b) => (b.orderTime || 0) - (a.orderTime || 0));
+    return rows;
+  }
+
+  async function saveProjectRecord(record, options = {}) {
+    if (!isAuthenticated() || !record || !record.id) return null;
+    return enqueueWrite(() =>
+      upsertJsonFile('projects', `proj_${record.id}.json`, record, options)
+    );
+  }
+
+  async function deleteProjectRecord(projectId) {
+    if (!isAuthenticated() || !projectId) return false;
+    return enqueueWrite(() => deleteIndexedFile('projects', `proj_${projectId}.json`));
+  }
+
+  async function getAllUploadedFiles() {
+    if (!isAuthenticated()) return [];
+    await ensureFolderTree();
+    const entries = Array.from(fileIndex.datasets.entries()).filter(([name]) =>
+      name.startsWith('file_') && name.endsWith('.json')
+    );
+    const loaded = await Promise.all(entries.map(([, id]) => downloadJsonFile(id).catch(() => null)));
+    const rows = loaded.filter((r) => r && r.id);
+    rows.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
+    return rows;
+  }
+
+  async function saveUploadedFileRecord(fileRecord) {
+    if (!isAuthenticated() || !fileRecord || !fileRecord.id) return null;
+    return enqueueWrite(() =>
+      upsertJsonFile('datasets', `file_${fileRecord.id}.json`, fileRecord)
+    );
+  }
+
+  async function deleteUploadedFileRecord(fileId) {
+    if (!isAuthenticated() || !fileId) return false;
+    return enqueueWrite(() => deleteIndexedFile('datasets', `file_${fileId}.json`));
+  }
+
+  async function getMeta(key) {
+    if (!isAuthenticated()) return undefined;
+    if (Object.keys(cachedMeta).length === 0 && fileIndex.root.has('meta.json')) {
+      await loadMetaSnapshot();
+    }
+    return cachedMeta[key];
+  }
+
+  async function setMeta(key, value) {
+    if (!isAuthenticated()) return null;
+    cachedMeta[key] = value;
+    const snap = { ...cachedMeta, updatedAt: Date.now() };
+    return enqueueWrite(() => upsertJsonFile('root', 'meta.json', snap));
+  }
+
+  function saveSyncRecovery(snapshot, options = {}) {
+    cachedRecovery = snapshot ? { ...snapshot, updatedAt: Date.now() } : null;
+    if (!isAuthenticated() || !cachedRecovery) return false;
+    enqueueWrite(() =>
+      upsertJsonFile('logs', 'checkpoint_recovery.json', cachedRecovery, options)
+    );
+    return true;
+  }
+
+  function loadSyncRecovery() {
+    return cachedRecovery;
+  }
+
+  function clearSyncRecovery() {
+    cachedRecovery = null;
+    if (!isAuthenticated()) return;
+    enqueueWrite(() => deleteIndexedFile('logs', 'checkpoint_recovery.json')).catch(() => {});
+  }
+
+  async function appendStatusLog(entry) {
+    if (!isAuthenticated() || !entry) return null;
+    const logItem = {
+      timestamp: new Date().toISOString(),
+      epochMs: Date.now(),
+      email: currentUser?.email || '',
+      ...entry,
+    };
+    cachedLogs.push(logItem);
+    if (cachedLogs.length > 200) {
+      cachedLogs = cachedLogs.slice(-200);
+    }
+    const payload = {
+      schema: 'neural-platform-drive-logs-v1',
+      accountEmail: currentUser?.email || '',
+      updatedAt: logItem.timestamp,
+      count: cachedLogs.length,
+      entries: cachedLogs,
+    };
+    await enqueueWrite(() => upsertJsonFile('logs', 'status_logs_10min.json', payload));
+    return logItem;
+  }
+
+  function getRecentLogs() {
+    return cachedLogs.slice();
+  }
+
+  function getDatabaseSummary() {
+    return {
+      authenticated: isAuthenticated(),
+      user: getCurrentUser(),
+      quota: getDriveQuota(),
+      folderName: globalScope.GDRIVE_APP_CONFIG?.appFolderName || appFolderName,
+      rootFolderId: folderIds.root,
+      projectFilesCount: fileIndex.projects.size,
+      datasetFilesCount: fileIndex.datasets.size,
+      logEntriesCount: cachedLogs.length,
+    };
+  }
+
+  function setMockTransport(transport) {
+    customTransport = transport || null;
+  }
+
+  return {
+    purgeLegacyLocalStorage,
+    getConfiguredClientId,
+    setConfiguredClientId,
+    connectWithGoogle,
+    refreshDriveQuota,
+    signOut,
+    isAuthenticated,
+    getCurrentUser,
+    getDriveQuota,
+    getDatabaseSummary,
+    openDB,
+    getAllProjects,
+    saveProjectRecord,
+    deleteProjectRecord,
+    getAllUploadedFiles,
+    saveUploadedFileRecord,
+    deleteUploadedFileRecord,
+    getMeta,
+    setMeta,
+    saveSyncRecovery,
+    loadSyncRecovery,
+    clearSyncRecovery,
+    appendStatusLog,
+    getRecentLogs,
+    setMockTransport,
+  };
+});

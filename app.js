@@ -1,0 +1,7034 @@
+(function () {
+  'use strict';
+
+  const {
+    NeuralNetwork,
+    tokenizeText,
+    encodeTextToVector,
+    decodeOutput,
+    splitDatasetForValidation,
+    parseUploadedFile,
+    exportNetworkModel,
+    allocateComputeCores,
+    deduplicateVocab,
+    formatPrecisionDisplay,
+    formatByteSize,
+    MAX_MODEL_BYTES,
+    estimateArchitectureDownloadBytes,
+    computeNetworkStorageStats,
+    NETWORK_TYPE_SPECS,
+    selectBestNetworkForType,
+    createPretrainedImageNetwork,
+    createPretrainedImageCompressionNetwork,
+    computeCompressionMetrics,
+    computeWeightMetrics,
+    evaluateNetworkDataset,
+    recommendSegmentAdjustment,
+    roundVec,
+  } = window.NeuralCore;
+
+  const {
+    MAX_CHATBOT_BYTES,
+    MAX_NGRAM_ORDER,
+    resolveNgramCyclePlan,
+    tokenizeWords,
+    formatTokensToText,
+    segmentRawText,
+    TokenChatbotModel,
+    estimateChatbotStorageStats,
+  } = window.TokenChatbotCore;
+
+  const {
+    computeEffectiveDpr,
+    renderNeuralFrame,
+    renderChatbotFrame,
+  } = window.CanvasRenderer;
+
+  const DB = window.NeuralDB;
+
+  const COLORS = {
+    input: '#ff3b30',
+    hidden: '#ffd60a',
+    output: '#0a84ff',
+    edgeDefault: 'rgba(255, 255, 255, 0.2)',
+    edgePos: 'rgba(130, 195, 255, 0.48)',
+    edgeNeg: 'rgba(255, 130, 120, 0.42)',
+    forwardPulse: '#ffffff',
+    backwardPulse: '#ff9f0a',
+  };
+
+  const DATASET_WINDOW_SIZE = 22;
+  const VALIDATION_DISPLAY_LIMIT = 60;
+
+  let computeAllocation = allocateComputeCores(
+    typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 4
+  );
+
+  const state = {
+    leftSidebarOpen: true,
+    sidebarOpen: true,
+    showWeightsBias: false,
+    projects: [],
+    savedFiles: [],
+    activeProjectId: null,
+    nextProjectNum: 1,
+    pendingDeleteProjectId: null,
+    modalSelectedType: 'text',
+    anim: null,
+    hoverNode: null,
+    layout: { nodes: [], edges: [], radius: 18 },
+    renderedWindow: null,
+    lastDbSaveTime: 0,
+    lastSyncSaveTime: 0,
+    renderRevision: 0,
+    chartTab: 'output',
+    modalChatbotOnly: false,
+    chatbotRenderedWindow: null,
+    envScan: null,
+    driveSyncIntervalMs:
+      (typeof window !== 'undefined' && window.GDRIVE_APP_CONFIG?.autoSyncIntervalMs) || 600000,
+    driveSyncNextAt: 0,
+    driveSyncTimerId: null,
+    driveCountdownTimerId: null,
+    driveSyncBusy: false,
+  };
+
+  // DOM Elements
+  const body = document.body;
+  const inputNeuronsEl = document.getElementById('input-neurons-count');
+  const hiddenLayersEl = document.getElementById('hidden-layers-count');
+  const hiddenLayersInputsEl = document.getElementById('hidden-layers-inputs');
+  const outputNeuronsEl = document.getElementById('output-neurons-count');
+  const topResumeBtn = document.getElementById('top-resume-btn');
+  const toggleWeightsBtn = document.getElementById('toggle-weights-btn');
+  const downloadModelBtn = document.getElementById('download-model-btn');
+  const toggleLeftSidebarBtn = document.getElementById('toggle-left-sidebar-btn');
+  const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+  const leftSidebar = document.getElementById('left-sidebar');
+  const sidebar = document.getElementById('sidebar');
+  const sidebarInnerEl = document.getElementById('sidebar-inner');
+  const stage = document.getElementById('network-stage');
+  const canvas = document.getElementById('nn-canvas');
+  const emptyProjectsOverlay = document.getElementById('empty-projects-overlay');
+  const emptyCreateBtn = document.getElementById('empty-create-btn');
+
+  const newProjectBtn = document.getElementById('new-project-btn');
+  const newChatbotBtn = document.getElementById('new-chatbot-btn');
+  const newModelBtn = document.getElementById('new-model-btn');
+  const projectsListEl = document.getElementById('projects-list');
+  const activeProjectBadgeEl = document.getElementById('active-project-badge');
+
+  // Left Project Sidebar Size, 20 MB Cap, Bit Precision & CPU Compute Dashboard DOM
+  const projectSizePanel = document.getElementById('project-size-panel');
+  const sizeCostBadge = document.getElementById('size-cost-badge');
+  const sizeNeuronsVal = document.getElementById('size-neurons-val');
+  const sizeBiasesVal = document.getElementById('size-biases-val');
+  const sizeWeightsVal = document.getElementById('size-weights-val');
+  const sizeCostNote = document.getElementById('size-cost-note');
+  const precisionBitsSelect = document.getElementById('precision-bits-select');
+  const sizeRawVal = document.getElementById('size-raw-val');
+  const sizeDownloadVal = document.getElementById('size-download-val');
+  const sizeCapText = document.getElementById('size-cap-text');
+  const sizeCapBar = document.getElementById('size-cap-bar');
+  const sizeLimitAlert = document.getElementById('size-limit-alert');
+  const precisionTiersList = document.getElementById('precision-tiers-list');
+  const computeTotalBadge = document.getElementById('compute-total-badge');
+  const computeAnimCoresEl = document.getElementById('compute-anim-cores');
+  const computeTrainCoresEl = document.getElementById('compute-train-cores');
+  const workerCoresGridEl = document.getElementById('worker-cores-grid');
+  const computeSyncPctEl = document.getElementById('compute-sync-pct');
+  const computeSyncBarEl = document.getElementById('compute-sync-bar');
+  const computeLiveStatusEl = document.getElementById('compute-live-status');
+  const autoAdjustSegmentBtn = document.getElementById('auto-adjust-segment-btn');
+  const segmentHealthBadge = document.getElementById('segment-health-badge');
+  const segmentAdjustNote = document.getElementById('segment-adjust-note');
+
+  // Saved Uploaded JSON Files Library (Right Sidebar Top)
+  const savedFilesCountEl = document.getElementById('saved-files-count');
+  const savedFilesListEl = document.getElementById('saved-files-list');
+
+  const imageInputSectionEl = document.getElementById('image-input-section');
+  const imageUploadInput = document.getElementById('image-upload-input');
+  const imagePreviewCanvas = document.getElementById('image-preview-canvas');
+  const imageReconstructedCanvas = document.getElementById('image-reconstructed-canvas');
+  const imageStatusEl = document.getElementById('image-status');
+
+  // Google Drive Auth, Account Bar & Cloud Scanner DOM
+  const driveAccountBar = document.getElementById('drive-account-bar');
+  const driveUserEmailEl = document.getElementById('drive-user-email');
+  const driveSyncTimerEl = document.getElementById('drive-sync-timer');
+  const driveSyncNowBtn = document.getElementById('drive-sync-now-btn');
+  const driveSignoutBtn = document.getElementById('drive-signout-btn');
+  const envPlatformBadge = document.getElementById('env-platform-badge');
+  const rescanEnvBtn = document.getElementById('rescan-env-btn');
+  const envCpuSplitVal = document.getElementById('env-cpu-split-val');
+  const envGpuVramVal = document.getElementById('env-gpu-vram-val');
+  const envStorageFreeVal = document.getElementById('env-storage-free-val');
+  const envDriveQuotaVal = document.getElementById('env-drive-quota-val');
+  const offloadStatusNote = document.getElementById('offload-status-note');
+  const googleAuthOverlay = document.getElementById('google-auth-overlay');
+  const authEnvBadge = document.getElementById('auth-env-badge');
+  const authEnvSummary = document.getElementById('auth-env-summary');
+  const googleClientIdInput = document.getElementById('google-client-id-input');
+  const googleSaveClientIdBtn = document.getElementById('google-save-client-id-btn');
+  const authOriginCode = document.getElementById('auth-origin-code');
+  const googleAuthStatus = document.getElementById('google-auth-status');
+  const googleAuthError = document.getElementById('google-auth-error');
+  const googleConnectBtn = document.getElementById('google-connect-btn');
+
+  const fileUploadInput = document.getElementById('file-upload-input');
+  const clearFileBtn = document.getElementById('clear-file-btn');
+  const fileStatusEl = document.getElementById('file-status');
+  const datasetSummaryEl = document.getElementById('dataset-summary');
+  const countQuestionsEl = document.getElementById('count-questions');
+  const countInputsEl = document.getElementById('count-inputs');
+  const countOutputsEl = document.getElementById('count-outputs');
+  const tokensTotalNoteEl = document.getElementById('tokens-total-note');
+  const datasetItemsListEl = document.getElementById('dataset-items-list');
+  const datasetRollingTrackEl = document.getElementById('dataset-rolling-track');
+
+  // Testing & Validation Options DOM
+  const validationOptionsPanel = document.getElementById('validation-options-panel');
+  const validationSplitSelect = document.getElementById('validation-split-select');
+  const validationToleranceSelect = document.getElementById('validation-tolerance-select');
+  const autoTestCheckbox = document.getElementById('auto-test-checkbox');
+  const runValidationBtn = document.getElementById('run-validation-btn');
+
+  const inputField = document.getElementById('input-field');
+  const expectedOutputField = document.getElementById('expected-output-field');
+  const inputTokensCode = document.getElementById('input-tokens-code');
+  const inputNumbersCode = document.getElementById('input-numbers-code');
+  const outputTokensCode = document.getElementById('output-tokens-code');
+  const outputNumbersCode = document.getElementById('output-numbers-code');
+
+  const startBtn = document.getElementById('start-btn');
+  const resumeBtn = document.getElementById('resume-btn');
+  const testBtn = document.getElementById('test-btn');
+
+  // Testing Area DOM
+  const testingAreaEl = document.getElementById('testing-area');
+  const validationScoreBadge = document.getElementById('validation-score-badge');
+  const validationResultsBox = document.getElementById('validation-results-box');
+  const validationSummaryNote = document.getElementById('validation-summary-note');
+  const validationResultsList = document.getElementById('validation-results-list');
+  const predictionPanel = document.getElementById('prediction-panel');
+  const predModeLabel = document.getElementById('pred-mode-label');
+  const predStatusBadge = document.getElementById('pred-status-badge');
+  const predOutputText = document.getElementById('pred-output-text');
+  const predOutputVector = document.getElementById('pred-output-vector');
+  const outputChartPanel = document.getElementById('output-chart-panel');
+  const chartMetaBadge = document.getElementById('chart-meta-badge');
+  const chartTabOutput = document.getElementById('chart-tab-output');
+  const chartTabEpochs = document.getElementById('chart-tab-epochs');
+  const sidebarOutputChart = document.getElementById('sidebar-output-chart');
+  const chartFooterLegend = document.getElementById('chart-footer-legend');
+
+  // Token-Based Chatbot DOM (Separate UI, No Neural Network Elements)
+  const chatbotTopSummary = document.getElementById('chatbot-top-summary');
+  const cbAccBadge = document.getElementById('cb-acc-badge');
+  const cbVocabVal = document.getElementById('cb-vocab-val');
+  const cbSegmentsVal = document.getElementById('cb-segments-val');
+  const cbPenaltiesVal = document.getElementById('cb-penalties-val');
+  const cbTransitionsVal = document.getElementById('cb-transitions-val');
+  const cbContextWindowVal = document.getElementById('cb-context-window-val');
+  const cbTotalTokensVal = document.getElementById('cb-total-tokens-val');
+  const cbTrainedSummaryBox = document.getElementById('cb-trained-summary-box');
+  const cbSummaryWindowBadge = document.getElementById('cb-summary-window-badge');
+  const cbTrainedSummaryMain = document.getElementById('cb-trained-summary-main');
+  const cbTrainedSummaryDetails = document.getElementById('cb-trained-summary-details');
+  const cbChecksVal = document.getElementById('cb-checks-val');
+  const cbCapText = document.getElementById('cb-cap-text');
+  const cbCapBar = document.getElementById('cb-cap-bar');
+  const cbSyncPct = document.getElementById('cb-sync-pct');
+  const cbSyncBar = document.getElementById('cb-sync-bar');
+  const cbLiveStatus = document.getElementById('cb-live-status');
+  const chatbotCanvas = document.getElementById('chatbot-canvas');
+  const cbStageModePill = document.getElementById('cb-stage-mode-pill');
+  const chatbotChatLogEl = document.getElementById('chatbot-chat-log');
+  const savedFilesTitleEl = document.getElementById('saved-files-title');
+  const cbFileUploadInput = document.getElementById('cb-file-upload-input');
+  const cbClearFileBtn = document.getElementById('cb-clear-file-btn');
+  const cbFileStatusEl = document.getElementById('cb-file-status');
+  const cbRawTextInput = document.getElementById('cb-raw-text-input');
+  const cbApplyTextBtn = document.getElementById('cb-apply-text-btn');
+  const cbSegmentsSummaryEl = document.getElementById('cb-segments-summary');
+  const cbCountSegmentsEl = document.getElementById('cb-count-segments');
+  const cbCountWordsEl = document.getElementById('cb-count-words');
+  const cbCountAccEl = document.getElementById('cb-count-acc');
+  const cbTokensNoteEl = document.getElementById('cb-tokens-note');
+  const cbSegmentsListEl = document.getElementById('cb-segments-list');
+  const cbSegmentsTrackEl = document.getElementById('cb-segments-track');
+  const cbSegmentModeSelect = document.getElementById('cb-segment-mode-select');
+  const cbContextOrderSelect = document.getElementById('cb-context-order-select');
+  const cbProgressiveCyclesCheckbox = document.getElementById('cb-progressive-cycles-checkbox');
+  const cbPenaltyRuleSelect = document.getElementById('cb-penalty-rule-select');
+  const cbEpochsSelect = document.getElementById('cb-epochs-select');
+  const cbTrainBtn = document.getElementById('cb-train-btn');
+  const cbResumeBtn = document.getElementById('cb-resume-btn');
+  const cbChatInput = document.getElementById('cb-chat-input');
+  const cbPredictBtn = document.getElementById('cb-predict-btn');
+  const cbReplyBtn = document.getElementById('cb-reply-btn');
+  const cbPredBox = document.getElementById('cb-pred-box');
+  const cbPredMode = document.getElementById('cb-pred-mode');
+  const cbPredBadge = document.getElementById('cb-pred-badge');
+  const cbPredText = document.getElementById('cb-pred-text');
+  const cbPredCandidates = document.getElementById('cb-pred-candidates');
+  const cbCorrectInput = document.getElementById('cb-correct-input');
+  const cbPenalizeBtn = document.getElementById('cb-penalize-btn');
+  const nnWeightsStatusNote = document.getElementById('nn-weights-status-note');
+  const clearWeightsBtn = document.getElementById('clear-weights-btn');
+  const cbWeightsStatusNote = document.getElementById('cb-weights-status-note');
+  const cbClearWeightsBtn = document.getElementById('cb-clear-weights-btn');
+  const clearWeightsModal = document.getElementById('clear-weights-modal');
+  const clearWeightsDesc = document.getElementById('clear-weights-desc');
+  const cancelClearWeightsBtn = document.getElementById('cancel-clear-weights-btn');
+  const confirmClearWeightsBtn = document.getElementById('confirm-clear-weights-btn');
+  const newProjectTitleEl = document.getElementById('new-project-title');
+  const modalTypeField = document.getElementById('modal-type-field');
+  const bestNetworkBox = document.getElementById('best-network-box');
+  const bestNetworkHeaderLabel = document.getElementById('best-network-header-label');
+
+  // New Project Modal DOM
+  const newProjectModal = document.getElementById('new-project-modal');
+  const newProjectNameInput = document.getElementById('new-project-name-input');
+  const typeCardButtons = Array.from(document.querySelectorAll('#network-type-options .type-card'));
+  const bestArchTag = document.getElementById('best-arch-tag');
+  const bestArchReason = document.getElementById('best-arch-reason');
+  const existingNetworkSection = document.getElementById('existing-network-section');
+  const existingNetworkSelect = document.getElementById('existing-network-select');
+  const cancelNewProjectBtn = document.getElementById('cancel-new-project-btn');
+  const confirmNewProjectBtn = document.getElementById('confirm-new-project-btn');
+
+  // Delete Confirmation Modal DOM
+  const deleteConfirmModal = document.getElementById('delete-confirm-modal');
+  const deleteTargetName = document.getElementById('delete-target-name');
+  const cancelDeleteBtn = document.getElementById('cancel-delete-btn');
+  const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
+
+  // =========================================================================
+  // Dedicated Background Compute Pool (Separated from 60fps Animation Thread)
+  // =========================================================================
+  function createComputePool(initialAllocation) {
+    let alloc = initialAllocation;
+    let workerCount = alloc.trainingCores;
+    let workers = [];
+    let workerAvailable = false;
+    let nextMsgId = 1;
+    let rrIndex = 0;
+    const pending = new Map();
+    const busyWorkers = new Set();
+
+    function notifyLaneActivity() {
+      renderWorkerCoreLanes(busyWorkers);
+    }
+
+    function initWorkers() {
+      if (typeof Worker === 'undefined') return false;
+      try {
+        workerCount = Math.max(1, alloc.trainingCores || 1);
+        for (let i = 0; i < workerCount; i++) {
+          const w = new Worker('compute-worker.js');
+          w.onmessage = (ev) => {
+            const { id, ok, result, error } = ev.data || {};
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            busyWorkers.delete(entry.workerIdx);
+            notifyLaneActivity();
+            if (ok) entry.resolve(result);
+            else entry.reject(new Error(error || 'Worker task error'));
+          };
+          w.onerror = () => {
+            if (workerAvailable) {
+              terminateAll();
+            }
+          };
+          workers.push(w);
+        }
+        workerAvailable = workers.length > 0;
+        return workerAvailable;
+      } catch (_) {
+        terminateAll();
+        return false;
+      }
+    }
+
+    function terminateAll() {
+      for (const w of workers) {
+        try {
+          w.terminate();
+        } catch (_) {}
+      }
+      workers = [];
+      workerAvailable = false;
+      busyWorkers.clear();
+      notifyLaneActivity();
+      for (const [, entry] of pending) {
+        entry.reject(new Error('Worker fallback activated'));
+      }
+      pending.clear();
+    }
+
+    function resizeAllocation(newAllocation) {
+      alloc = newAllocation;
+      const desired = Math.max(1, newAllocation.trainingCores || 1);
+      if (desired !== workerCount && pending.size === 0) {
+        terminateAll();
+        initWorkers();
+      }
+    }
+
+    initWorkers();
+
+    function yieldFrame() {
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    async function runFallbackTask(task, payload) {
+      await yieldFrame();
+      if (task === 'parse_file') {
+        return parseUploadedFile(payload.filename, payload.content);
+      }
+      if (task === 'encode_shard') {
+        const { items, startIdx, inputCount, outputCount } = payload;
+        const out = new Array(items.length);
+        for (let i = 0; i < items.length; i++) {
+          if (i > 0 && i % 250 === 0) await yieldFrame();
+          const s = items[i];
+          const inTrim = String(s.input ?? '').trim();
+          const outTrim = String(s.output ?? '').trim();
+          out[i] = {
+            origIdx: startIdx + i,
+            inputRaw: inTrim,
+            outputRaw: outTrim,
+            inputVec: encodeTextToVector(inTrim, inputCount, { isTarget: false }).vector,
+            targetVec: encodeTextToVector(outTrim, outputCount, { isTarget: true }).vector,
+          };
+        }
+        return out;
+      }
+      if (task === 'train_question') {
+        const {
+          layerSizes,
+          precisionBits,
+          masterWeights,
+          masterBiases,
+          adamState,
+          curPair,
+          replayPairs,
+          epochs,
+        } = payload;
+        const nn = new NeuralNetwork(layerSizes, precisionBits);
+        nn.masterWeights = masterWeights;
+        nn.masterBiases = masterBiases;
+        nn.importAdamState(adamState);
+        let lastMse = 0;
+        if (replayPairs && replayPairs.length > 0) {
+          const batch = [curPair, ...replayPairs];
+          const steps = Math.max(2, Math.min(10, Number(epochs) || 6));
+          for (let st = 0; st < steps; st++) {
+            const g = nn.computeBatchGradients(batch);
+            nn.applyAccumulatedGradients(g.gradW, g.gradB, g.count, 0.035, true);
+            lastMse = g.count > 0 ? g.totalMse / g.count : 0;
+          }
+        } else if ((Number(epochs) || 0) >= 50) {
+          for (let ep = 0; ep < epochs; ep++) {
+            if (ep > 0 && ep % 25 === 0) await yieldFrame();
+            lastMse = nn.trainStep(curPair.inputVec, curPair.targetVec, 0.06, true).mse;
+          }
+        } else {
+          const steps = Math.max(1, Math.min(4, Number(epochs) || 2));
+          for (let st = 0; st < steps; st++) {
+            lastMse = nn.trainStep(curPair.inputVec, curPair.targetVec, 0.03, true).mse;
+          }
+        }
+        nn.applyPrecision(precisionBits);
+        return {
+          masterWeights: nn.masterWeights,
+          masterBiases: nn.masterBiases,
+          weights: nn.weights,
+          biases: nn.biases,
+          adamState: nn.exportAdamState(),
+          mse: lastMse,
+        };
+      }
+      if (task === 'compute_grad_shard') {
+        const {
+          layerSizes,
+          precisionBits,
+          masterWeights,
+          masterBiases,
+          shardPairs,
+          workerId,
+        } = payload;
+        const nn = new NeuralNetwork(layerSizes, precisionBits);
+        nn.masterWeights = masterWeights;
+        nn.masterBiases = masterBiases;
+        const { gradW, gradB, totalMse, count } = nn.computeBatchGradients(shardPairs || []);
+        return {
+          workerId: workerId ?? 0,
+          gradW,
+          gradB,
+          totalMse,
+          count,
+          processed: count,
+        };
+      }
+      if (task === 'train_shard') {
+        const {
+          layerSizes,
+          precisionBits,
+          masterWeights,
+          masterBiases,
+          adamState,
+          resetAdam,
+          shardPairs,
+          epochs,
+          learningRate,
+          workerId,
+        } = payload;
+        const nn = new NeuralNetwork(layerSizes, precisionBits);
+        nn.masterWeights = masterWeights.map((m) => m.map((r) => r.slice()));
+        nn.masterBiases = masterBiases.map((v) => v.slice());
+        if (resetAdam) {
+          nn.resetAdamState();
+        } else {
+          nn.importAdamState(adamState);
+        }
+        let lastMse = 0;
+        const lr = learningRate || 0.065;
+        if (shardPairs.length > 1) {
+          for (let ep = 0; ep < epochs; ep++) {
+            if (ep > 0 && ep % 25 === 0) await yieldFrame();
+            const g = nn.computeBatchGradients(shardPairs);
+            nn.applyAccumulatedGradients(g.gradW, g.gradB, g.count, lr, true);
+            lastMse = g.count > 0 ? g.totalMse / g.count : 0;
+          }
+        } else if (shardPairs.length === 1) {
+          for (let ep = 0; ep < epochs; ep++) {
+            lastMse = nn.trainStep(shardPairs[0].inputVec, shardPairs[0].targetVec, lr, true).mse;
+          }
+        }
+        nn.applyPrecision(precisionBits);
+        return {
+          workerId: workerId ?? 0,
+          masterWeights: nn.masterWeights,
+          masterBiases: nn.masterBiases,
+          weights: nn.weights,
+          biases: nn.biases,
+          adamState: nn.exportAdamState(),
+          avgMse: lastMse,
+          processed: shardPairs.length,
+        };
+      }
+      if (task === 'train_epoch_step') {
+        const {
+          layerSizes,
+          precisionBits,
+          masterWeights,
+          masterBiases,
+          adamState,
+          resetAdam,
+          trainPairs,
+          evalPairs,
+          vocab,
+          outputCount,
+          tolerance,
+          subSteps,
+          learningRate,
+          workerId,
+        } = payload;
+        const nn = new NeuralNetwork(layerSizes, precisionBits);
+        nn.masterWeights = masterWeights;
+        nn.masterBiases = masterBiases;
+        if (resetAdam) {
+          nn.resetAdamState();
+        } else {
+          nn.importAdamState(adamState);
+        }
+        const steps = Math.max(1, Number(subSteps) || 14);
+        const lr = learningRate || 0.065;
+        if (trainPairs.length === 1) {
+          for (let st = 0; st < steps; st++) {
+            nn.trainStep(trainPairs[0].inputVec, trainPairs[0].targetVec, lr, true);
+          }
+        } else if (trainPairs.length > 1) {
+          for (let st = 0; st < steps; st++) {
+            if (st > 0 && st % 6 === 0) await yieldFrame();
+            const g = nn.computeBatchGradients(trainPairs);
+            nn.applyAccumulatedGradients(g.gradW, g.gradB, g.count, lr, true);
+          }
+        }
+        nn.applyPrecision(precisionBits);
+        return {
+          workerId: workerId ?? 0,
+          masterWeights: nn.masterWeights,
+          masterBiases: nn.masterBiases,
+          weights: nn.weights,
+          biases: nn.biases,
+          adamState: nn.exportAdamState(),
+          weightMetrics: computeWeightMetrics(nn),
+          evalMetrics: evaluateNetworkDataset(
+            nn,
+            evalPairs && evalPairs.length > 0 ? evalPairs : trainPairs,
+            vocab || trainPairs,
+            outputCount,
+            tolerance || 'standard'
+          ),
+        };
+      }
+      if (task === 'validate_shard') {
+        const {
+          layerSizes,
+          precisionBits,
+          masterWeights,
+          masterBiases,
+          valShard,
+          vocab,
+          outputCount,
+          tolerance,
+          workerId,
+        } = payload;
+        const nn = new NeuralNetwork(layerSizes, precisionBits);
+        nn.masterWeights = masterWeights;
+        nn.masterBiases = masterBiases;
+        nn.applyPrecision(precisionBits);
+        const compactVocab = deduplicateVocab(vocab);
+        const rows = new Array(valShard.length);
+        let passed = 0;
+        let sumRmse = 0;
+        let rmseCount = 0;
+        for (let i = 0; i < valShard.length; i++) {
+          if (i > 0 && i % 120 === 0) await yieldFrame();
+          const pair = valShard[i];
+          const outRes = nn.forward(pair.inputVec);
+          const decoded = decodeOutput(outRes.output, compactVocab, pair.outputRaw, outputCount, {
+            tolerance,
+          });
+          const ok = Boolean(decoded.isCorrect);
+          if (ok) passed++;
+          if (typeof decoded.rmse === 'number') {
+            sumRmse += decoded.rmse;
+            rmseCount++;
+          }
+          rows[i] = {
+            origIdx: pair.origIdx,
+            inputRaw: pair.inputRaw,
+            expectedRaw: pair.outputRaw,
+            predictedLabel: decoded.predictedLabel,
+            rawVector: decoded.rawVector,
+            rmse: decoded.rmse,
+            isCorrect: ok,
+          };
+        }
+        return { workerId: workerId ?? 0, rows, passed, sumRmse, rmseCount };
+      }
+      if (task === 'chatbot_segment') {
+        const { filename, content, segmentMode } = payload;
+        return segmentRawText(filename, content, { segmentMode: segmentMode || 'sentences' });
+      }
+      if (task === 'chatbot_train_batch') {
+        const { exportedState, segments, penaltyRule, targetOrder, cascadeBelow } = payload;
+        const model = TokenChatbotModel.fromExport(exportedState);
+        if (penaltyRule) model.penaltyRule = penaltyRule;
+        let sampleStep = null;
+        let segHits = 0;
+        let segPenalties = 0;
+        for (let i = 0; i < segments.length; i++) {
+          if (i > 0 && i % 40 === 0) await yieldFrame();
+          const res = model.trainSegment(segments[i].tokens, {
+            recordSteps: i === segments.length - 1,
+            penaltyRule: model.penaltyRule,
+            targetOrder,
+            cascadeBelow: cascadeBelow !== false,
+          });
+          segHits += res.segHits;
+          segPenalties += res.segPenalties;
+          if (i === segments.length - 1 && res.steps && res.steps.length > 0) {
+            sampleStep = res.steps.find((s) => !s.hit) || res.steps[res.steps.length - 1];
+          }
+        }
+        return {
+          exportedState: model.exportState(),
+          segHits,
+          segPenalties,
+          sampleStep,
+        };
+      }
+      throw new Error(`Unknown fallback task: ${task}`);
+    }
+
+    function runTask(task, payload, workerIdxOverride = null) {
+      if (!workerAvailable || workers.length === 0) {
+        return runFallbackTask(task, payload);
+      }
+      const wIdx =
+        workerIdxOverride !== null
+          ? workerIdxOverride % workers.length
+          : rrIndex++ % workers.length;
+      const worker = workers[wIdx];
+      const id = nextMsgId++;
+
+      busyWorkers.add(wIdx);
+      notifyLaneActivity();
+
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject, workerIdx: wIdx });
+        try {
+          worker.postMessage({ id, task, payload: { ...payload, workerId: wIdx } });
+        } catch (_) {
+          pending.delete(id);
+          busyWorkers.delete(wIdx);
+          notifyLaneActivity();
+          terminateAll();
+          runFallbackTask(task, payload).then(resolve, reject);
+        }
+      }).catch((err) => {
+        if (err && err.message === 'Worker fallback activated') {
+          return runFallbackTask(task, payload);
+        }
+        throw err;
+      });
+    }
+
+    function runShards(task, items, buildPayloadFn) {
+      if (!items || items.length === 0) return Promise.resolve([]);
+      const numWorkers = workerAvailable ? Math.min(workers.length, items.length) : 1;
+      const chunkSize = Math.ceil(items.length / numWorkers);
+      const promises = [];
+
+      for (let w = 0; w < numWorkers; w++) {
+        const startIdx = w * chunkSize;
+        const slice = items.slice(startIdx, startIdx + chunkSize);
+        if (slice.length === 0) continue;
+        promises.push(runTask(task, buildPayloadFn(slice, startIdx, w), w));
+      }
+      return Promise.all(promises);
+    }
+
+    return {
+      get allocation() {
+        return alloc;
+      },
+      resizeAllocation,
+      get isThreaded() {
+        return workerAvailable;
+      },
+      get activeWorkerCount() {
+        return workerAvailable ? workers.length : 1;
+      },
+      runTask,
+      runShards,
+    };
+  }
+
+  let computePool = createComputePool(computeAllocation);
+
+  // =========================================================================
+  // Dedicated Animation CPU Core (OffscreenCanvas Worker + HiDPI Fallback)
+  // =========================================================================
+  function createAnimationEngine() {
+    let worker = null;
+    let isDedicatedThread = false;
+    let nnCtxFallback = null;
+    let cbCtxFallback = null;
+
+    let nnSize = { width: 640, height: 400, dpr: computeEffectiveDpr(window.devicePixelRatio) };
+    let cbSize = { width: 640, height: 360, dpr: computeEffectiveDpr(window.devicePixelRatio) };
+
+    let nnPhaseSeq = 0;
+    let lastNnPhaseKey = '';
+    let lastNnSyncKey = '';
+
+    let cbPhaseSeq = 0;
+    let lastCbPhaseKey = '';
+    let lastCbSyncKey = '';
+
+    const canTransfer =
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof Worker !== 'undefined' &&
+      typeof canvas.transferControlToOffscreen === 'function';
+
+    if (canTransfer) {
+      try {
+        const nnOffscreen = canvas.transferControlToOffscreen();
+        const transfers = [nnOffscreen];
+        let cbOffscreen = null;
+        if (chatbotCanvas && typeof chatbotCanvas.transferControlToOffscreen === 'function') {
+          cbOffscreen = chatbotCanvas.transferControlToOffscreen();
+          transfers.push(cbOffscreen);
+        }
+        worker = new Worker('animation-worker.js');
+        worker.postMessage({ type: 'init', nnCanvas: nnOffscreen, cbCanvas: cbOffscreen }, transfers);
+        isDedicatedThread = true;
+      } catch (_) {
+        worker = null;
+        isDedicatedThread = false;
+      }
+    }
+
+    if (!isDedicatedThread) {
+      nnCtxFallback = canvas.getContext('2d', { alpha: false });
+      cbCtxFallback = chatbotCanvas ? chatbotCanvas.getContext('2d', { alpha: false }) : null;
+    }
+
+    function applyFallbackResize(targetCanvas, targetCtx, width, height) {
+      if (!targetCanvas || !targetCtx) return { width, height, dpr: 2 };
+      const w = Math.max(1, Math.round(width));
+      const h = Math.max(1, Math.round(height));
+      const dpr = computeEffectiveDpr(window.devicePixelRatio);
+      const pw = Math.max(1, Math.round(w * dpr));
+      const ph = Math.max(1, Math.round(h * dpr));
+      if (targetCanvas.width !== pw || targetCanvas.height !== ph) {
+        targetCanvas.width = pw;
+        targetCanvas.height = ph;
+      }
+      targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { width: w, height: h, dpr };
+    }
+
+    function resize(target, width, height) {
+      const dpr = computeEffectiveDpr(window.devicePixelRatio);
+      const w = Math.max(1, Math.round(width));
+      const h = Math.max(1, Math.round(height));
+      if (target === 'nn') {
+        nnSize = { width: w, height: h, dpr };
+        lastNnSyncKey = '';
+      } else {
+        cbSize = { width: w, height: h, dpr };
+        lastCbSyncKey = '';
+      }
+
+      if (isDedicatedThread && worker) {
+        worker.postMessage({ type: 'resize', target, width: w, height: h, dpr });
+      } else if (target === 'nn') {
+        nnSize = applyFallbackResize(canvas, nnCtxFallback, w, h);
+      } else {
+        cbSize = applyFallbackResize(chatbotCanvas, cbCtxFallback, w, h);
+      }
+    }
+
+    function syncNeural(proj, now, force = false) {
+      const anim = state.anim && !isChatbotProject(proj) ? state.anim : null;
+      const phaseKey = anim ? `${anim.type}|${anim.phase}|${anim.startTime}` : '';
+      if (phaseKey !== lastNnPhaseKey) {
+        lastNnPhaseKey = phaseKey;
+        nnPhaseSeq += 1;
+      }
+
+      const hoverKey = state.hoverNode ? `${state.hoverNode.layer}:${state.hoverNode.index}` : '';
+      const syncKey = `${phaseKey}|rev:${state.renderRevision}|wb:${state.showWeightsBias}|bits:${proj?.precisionBits || 16}|hov:${hoverKey}|w:${nnSize.width}|h:${nnSize.height}|id:${proj?.id || ''}`;
+
+      if (isDedicatedThread && worker) {
+        // Avoid redundant worker IPC during intermediate smooth pulse frames when nothing changed
+        if (!force && anim && syncKey === lastNnSyncKey) {
+          return;
+        }
+        lastNnSyncKey = syncKey;
+        worker.postMessage({
+          type: 'sync_nn',
+          snapshot: {
+            width: state.layout.width || nnSize.width,
+            height: state.layout.height || nnSize.height,
+            nodes: state.layout.nodes,
+            edges: state.layout.edges,
+            radius: state.layout.radius,
+            weights: proj?.network ? proj.network.weights : null,
+            biases: proj?.network ? proj.network.biases : null,
+            precisionBits: proj?.precisionBits || 16,
+            showWeightsBias: state.showWeightsBias,
+            hoverNode: state.hoverNode,
+            anim: anim
+              ? {
+                  type: anim.type,
+                  phase: anim.phase,
+                  forwardDur: anim.forwardDur,
+                  backwardDur: anim.backwardDur,
+                  mainElapsedMs: Math.max(0, (now || performance.now()) - anim.startTime),
+                  phaseSeq: nnPhaseSeq,
+                }
+              : null,
+          },
+        });
+      } else if (nnCtxFallback) {
+        renderNeuralFrame(
+          nnCtxFallback,
+          {
+            width: state.layout.width || nnSize.width,
+            height: state.layout.height || nnSize.height,
+            nodes: state.layout.nodes,
+            edges: state.layout.edges,
+            radius: state.layout.radius,
+            weights: proj?.network ? proj.network.weights : null,
+            biases: proj?.network ? proj.network.biases : null,
+            precisionBits: proj?.precisionBits || 16,
+            showWeightsBias: state.showWeightsBias,
+            hoverNode: state.hoverNode,
+            anim: anim
+              ? {
+                  ...anim,
+                  localStartTime: anim.startTime,
+                }
+              : null,
+          },
+          now
+        );
+      }
+    }
+
+    function syncChatbot(proj, now, force = false) {
+      const anim =
+        state.anim && (state.anim.type === 'chatbot_train' || state.anim.type === 'chatbot_test')
+          ? state.anim
+          : null;
+      const step = anim?.currentStep || proj?.chatbotLastStep || null;
+      const phaseKey = anim ? `${anim.type}|${anim.phase}|${anim.startTime}` : '';
+      if (phaseKey !== lastCbPhaseKey) {
+        lastCbPhaseKey = phaseKey;
+        cbPhaseSeq += 1;
+      }
+
+      const stepKey = step
+        ? `${(step.prefixTokens || []).join(' ')}>${step.beforePredicted}>${step.targetToken}>${step.hit}>o:${step.targetOrder || 0}`
+        : '';
+      const cbSummary = proj?.chatbotModel
+        ? proj.chatbotModel.getModelSummary(proj.chatbotSegments)
+        : { contextWindow: proj?.chatbotOrder || 5, segmentTokenCount: 0 };
+      const syncKey = `${phaseKey}|${stepKey}|lbl:${anim?.statusLabel || ''}|cw:${cbSummary.contextWindow}|tk:${cbSummary.segmentTokenCount}|v:${proj?.chatbotModel?.vocabCount || 0}|s:${proj?.chatbotSegments?.length || 0}|w:${cbSize.width}|h:${cbSize.height}`;
+
+      if (isDedicatedThread && worker) {
+        if (!force && anim && syncKey === lastCbSyncKey) {
+          return;
+        }
+        lastCbSyncKey = syncKey;
+        worker.postMessage({
+          type: 'sync_chatbot',
+          snapshot: {
+            width: cbSize.width,
+            height: cbSize.height,
+            vocabCount: proj?.chatbotModel?.vocabCount || 0,
+            segmentsCount: proj?.chatbotSegments?.length || 0,
+            contextWindow: cbSummary.contextWindow,
+            totalTokens: cbSummary.segmentTokenCount || proj?.chatbotModel?.vocabCount || 0,
+            step,
+            anim: anim
+              ? {
+                  type: anim.type,
+                  phase: anim.phase,
+                  passIdx: anim.passIdx || 0,
+                  totalPasses: anim.totalPasses || 1,
+                  statusLabel: anim.statusLabel || '',
+                  predictDur: anim.predictDur,
+                  penalizeDur: anim.penalizeDur,
+                  correctDur: anim.correctDur,
+                  mainElapsedMs: Math.max(0, (now || performance.now()) - anim.startTime),
+                  phaseSeq: cbPhaseSeq,
+                }
+              : null,
+          },
+        });
+      } else if (cbCtxFallback) {
+        renderChatbotFrame(
+          cbCtxFallback,
+          {
+            width: cbSize.width,
+            height: cbSize.height,
+            vocabCount: proj?.chatbotModel?.vocabCount || 0,
+            segmentsCount: proj?.chatbotSegments?.length || 0,
+            contextWindow: cbSummary.contextWindow,
+            totalTokens: cbSummary.segmentTokenCount || proj?.chatbotModel?.vocabCount || 0,
+            step,
+            anim: anim
+              ? {
+                  ...anim,
+                  localStartTime: anim.startTime,
+                }
+              : null,
+          },
+          now
+        );
+      }
+    }
+
+    return {
+      isDedicatedThread,
+      resize,
+      syncNeural,
+      syncChatbot,
+    };
+  }
+
+  const animEngine = createAnimationEngine();
+
+  function renderWorkerCoreLanes(activeSet = new Set()) {
+    if (!workerCoresGridEl) return;
+    const count = computePool.allocation.trainingCores;
+    if (workerCoresGridEl.children.length !== count) {
+      workerCoresGridEl.innerHTML = '';
+      for (let i = 0; i < count; i++) {
+        const pill = document.createElement('span');
+        pill.className = 'worker-pill';
+        pill.textContent = `W${i + 1}`;
+        workerCoresGridEl.appendChild(pill);
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      const pill = workerCoresGridEl.children[i];
+      if (pill) {
+        pill.classList.toggle('active', activeSet.has(i));
+      }
+    }
+  }
+
+  function updateSyncedCompletionUI(completed, total) {
+    if (!computeSyncPctEl || !computeSyncBarEl) return;
+    if (!total || total <= 0) {
+      computeSyncPctEl.textContent = '0%';
+      computeSyncBarEl.style.width = '0%';
+      return;
+    }
+    const clamped = Math.min(total, Math.max(0, completed));
+    const pct = Math.round((clamped / total) * 100);
+    computeSyncPctEl.textContent = `${clamped} / ${total} (${pct}%)`;
+    computeSyncBarEl.style.width = `${pct}%`;
+  }
+
+  function updateComputePanelUI(liveStatusText = null) {
+    const a = computePool.allocation;
+    computeTotalBadge.textContent = `${a.totalCores} Cores`;
+    computeAnimCoresEl.textContent = animEngine.isDedicatedThread
+      ? `${a.animationCores} Core${a.animationCores > 1 ? 's' : ''} (Offscreen CPU Thread)`
+      : `${a.animationCores} Core${a.animationCores > 1 ? 's' : ''} (HiDPI 60 FPS)`;
+    computeTrainCoresEl.textContent = computePool.isThreaded
+      ? `${a.trainingCores} CPU Workers${a.offloadCores > 0 ? ` · ${a.offloadCores} Offload` : ''}`
+      : 'Async Fallback';
+    renderWorkerCoreLanes();
+
+    if (liveStatusText) {
+      computeLiveStatusEl.textContent = liveStatusText;
+    } else {
+      computeLiveStatusEl.textContent = computePool.isThreaded
+        ? `Separated: ${a.animationCores} Anim + ${a.offloadCores} Offload + ${a.trainingCores} Train`
+        : 'Separated async compute ready';
+    }
+    renderEnvironmentScannerUI();
+  }
+
+  function renderEnvironmentScannerUI() {
+    const a = computePool.allocation;
+    const gpuLabel = a.gpuAvailable
+      ? `${a.gpuName}${a.vramTotalMB ? ` · ${(a.vramTotalMB / 1024).toFixed(1)} GB VRAM` : ''}${a.gpuCores ? ` (${a.gpuCores} cores)` : ''}`
+      : `${a.gpuName}`;
+    const storageText =
+      a.storageFreeBytes > 0
+        ? `${formatByteSize(a.storageFreeBytes)} free${a.storageTotalBytes ? ` / ${formatByteSize(a.storageTotalBytes)}` : ''}`
+        : 'Browser Sandbox Quota';
+    const quota = DB ? DB.getDriveQuota() : { limitBytes: 0, freeBytes: 0 };
+    const quotaText = DB?.isAuthenticated?.()
+      ? quota.limitBytes > 0
+        ? `${formatByteSize(quota.freeBytes)} free / ${formatByteSize(quota.limitBytes)}`
+        : 'Drive Connected (Unlimited)'
+      : 'Not connected';
+
+    if (envPlatformBadge) envPlatformBadge.textContent = a.environment || 'Browser';
+    if (envCpuSplitVal) {
+      envCpuSplitVal.textContent = `${a.animationCores}A / ${a.offloadCores}O / ${a.trainingCores}T (${a.totalCores})`;
+    }
+    if (envGpuVramVal) envGpuVramVal.textContent = gpuLabel;
+    if (envStorageFreeVal) envStorageFreeVal.textContent = storageText;
+    if (envDriveQuotaVal) envDriveQuotaVal.textContent = quotaText;
+    if (offloadStatusNote) {
+      offloadStatusNote.textContent = `${a.animationCores} Anim core${a.animationCores > 1 ? 's' : ''} · ${a.offloadCores} Offload Drive/IO · ${a.trainingCores} Train workers`;
+    }
+    if (authEnvBadge) authEnvBadge.textContent = `${a.environment} · ${a.totalCores} CPU`;
+    if (authEnvSummary) {
+      authEnvSummary.textContent = `CPU Split: ${a.animationCores} Anim, ${a.offloadCores} Offload, ${a.trainingCores} Train · GPU: ${gpuLabel} · Storage: ${storageText}`;
+    }
+  }
+
+  /** Probes Python server /api/env (Kaggle/Colab/Local) + WebGL/WebGPU + navigator.storage. */
+  async function scanCloudAndBrowserEnvironment() {
+    let totalCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
+    let envName = 'Browser Static Runtime';
+    let isCloud = false;
+    let gpu = { available: false, name: 'Checking WebGL...', vramTotalMB: 0, vramFreeMB: 0, gpuCores: 0 };
+    let storage = { freeBytes: 0, totalBytes: 0 };
+
+    // 1. Detect GPU name via WebGL debug renderer
+    try {
+      const glCanvas = document.createElement('canvas');
+      const gl = glCanvas.getContext('webgl') || glCanvas.getContext('experimental-webgl');
+      if (gl) {
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+          const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+          if (renderer) gpu.name = String(renderer).slice(0, 48);
+        }
+      }
+    } catch (_) {}
+
+    // 2. Check WebGPU limits if supported
+    try {
+      if (typeof navigator !== 'undefined' && navigator.gpu?.requestAdapter) {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (adapter) {
+          gpu.available = true;
+          if (adapter.limits?.maxBufferSize) {
+            gpu.vramTotalMB = Math.round(adapter.limits.maxBufferSize / (1024 * 1024));
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. Browser storage estimate
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        if (est?.quota) {
+          storage.totalBytes = Number(est.quota) || 0;
+          storage.freeBytes = Math.max(0, (Number(est.quota) || 0) - (Number(est.usage) || 0));
+        }
+      }
+    } catch (_) {}
+
+    // 4. Query Python server /api/env if launched on Kaggle/Cloud/Local server.py
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 1800) : null;
+      const resp = await fetch('api/env', ctrl ? { signal: ctrl.signal } : undefined);
+      if (timer) clearTimeout(timer);
+      if (resp.ok) {
+        const srv = await resp.json();
+        if (srv?.ok) {
+          envName = srv.environment || envName;
+          isCloud = Boolean(srv.isCloud);
+          totalCores = Number(srv.cpu?.totalCores) || totalCores;
+          if (srv.gpu?.available) {
+            gpu = srv.gpu;
+          }
+          if (srv.storage?.totalBytes > 0) {
+            storage = srv.storage;
+          }
+        }
+      }
+    } catch (_) {}
+
+    computeAllocation = allocateComputeCores({
+      totalCores,
+      environment: envName,
+      isCloud,
+      gpu,
+      storage,
+    });
+    state.envScan = computeAllocation;
+    computePool.resizeAllocation(computeAllocation);
+    updateComputePanelUI();
+    return computeAllocation;
+  }
+
+  // =========================================================================
+  // Persistence & Google Drive Sync Helpers (10-Minute Logs + Cloud Recovery)
+  // =========================================================================
+  function isChatbotProject(proj) {
+    return Boolean(proj && proj.projectType === 'chatbot');
+  }
+
+  function serializeProjectForDB(proj, statusOverride = null) {
+    const status = statusOverride || proj.trainingStatus || 'idle';
+    const isChatbot = isChatbotProject(proj);
+    return {
+      id: proj.id,
+      name: proj.name,
+      projectType: proj.projectType,
+      inputCount: proj.inputCount,
+      hiddenLayerCount: proj.hiddenLayerCount,
+      hiddenCounts: proj.hiddenCounts.slice(),
+      outputCount: proj.outputCount,
+      precisionBits: proj.precisionBits,
+      masterWeights: isChatbot || !proj.network ? null : proj.network.masterWeights,
+      masterBiases: isChatbot || !proj.network ? null : proj.network.masterBiases,
+      adamStep: isChatbot || !proj.network ? 0 : proj.network.adamStep || 0,
+      chatbotState: isChatbot && proj.chatbotModel ? proj.chatbotModel.exportState() : null,
+      chatbotSegments: isChatbot && Array.isArray(proj.chatbotSegments) ? proj.chatbotSegments.slice(0, 6000) : [],
+      chatbotRawText: isChatbot ? String(proj.chatbotRawText || '').slice(0, 3000000) : '',
+      chatbotSegmentMode: proj.chatbotSegmentMode || 'sentences',
+      chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(proj.chatbotOrder) || 5)),
+      chatbotOrderMode: proj.chatbotOrderMode || 'all5',
+      chatbotProgressive: proj.chatbotProgressive !== false,
+      chatbotPenaltyRule: proj.chatbotPenaltyRule || 'standard',
+      chatbotPasses: proj.chatbotPasses || 2,
+      chatbotChatLog: isChatbot && Array.isArray(proj.chatbotChatLog) ? proj.chatbotChatLog.slice(-40) : [],
+      chatbotLastStep: proj.chatbotLastStep || null,
+      sessionPairs: proj.sessionPairs.slice(),
+      learnedMemoryPairs: Array.isArray(proj.learnedMemoryPairs)
+        ? proj.learnedMemoryPairs.slice(0, 240)
+        : [],
+      uploadedFileId: proj.uploadedFileId || null,
+      uploadedFileName: proj.uploadedFileName || '',
+      hasTrained: Boolean(proj.hasTrained),
+      trainingStatus: status,
+      trainingProgress: proj.trainingProgress ? { ...proj.trainingProgress } : null,
+      validationSplit: proj.validationSplit,
+      tolerance: proj.tolerance,
+      autoTestAfterTraining: Boolean(proj.autoTestAfterTraining),
+      validationReport: proj.validationReport
+        ? {
+            ...proj.validationReport,
+            rows: proj.validationReport.rows.slice(0, VALIDATION_DISPLAY_LIMIT),
+          }
+        : null,
+      inTestingArea: Boolean(proj.inTestingArea),
+      inputValue: proj.inputValue || '',
+      expectedOutputValue: proj.expectedOutputValue || '',
+      lastResult: proj.lastResult || null,
+      epochHistory: Array.isArray(proj.epochHistory) ? proj.epochHistory.slice(-60) : [],
+      autoAdjustSummary: proj.autoAdjustSummary || null,
+      orderTime: proj.orderTime || Date.now(),
+      updatedAt: Date.now(),
+    };
+  }
+
+  function persistProject(proj, immediate = false) {
+    if (!proj || !DB || !DB.isAuthenticated()) return;
+    const now = Date.now();
+    // Throttle routine mid-training Google Drive uploads to once per 12s; save immediately on pause/done/edit
+    if (!immediate && now - state.lastDbSaveTime < 12000) return;
+    state.lastDbSaveTime = now;
+    DB.saveProjectRecord(serializeProjectForDB(proj)).catch((err) => {
+      console.warn('Google Drive project save warning:', err);
+    });
+  }
+
+  function persistAppMeta() {
+    if (!DB || !DB.isAuthenticated()) return;
+    DB.setMeta('activeProjectId', state.activeProjectId).catch(() => {});
+    DB.setMeta('nextProjectNum', state.nextProjectNum).catch(() => {});
+  }
+
+  function writeSyncCheckpointSnapshot(forcePaused = false, useKeepalive = false) {
+    const proj = getActiveProject();
+    if (!proj || !DB || !DB.isAuthenticated()) return;
+    const nowMs = Date.now();
+    if (!forcePaused && nowMs - state.lastSyncSaveTime < 15000) return;
+    state.lastSyncSaveTime = nowMs;
+
+    const isActivelyRunning = Boolean(
+      state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train')
+    );
+    const status =
+      forcePaused && isActivelyRunning
+        ? 'paused'
+        : isActivelyRunning
+          ? 'paused'
+          : proj.trainingStatus;
+
+    let progress = proj.trainingProgress;
+    if (state.anim && state.anim.type === 'train') {
+      progress = {
+        mode: state.anim.mode,
+        qIdx: state.anim.qIdx,
+        total: state.anim.queue.length,
+        round: state.anim.workerRound || 0,
+        totalRounds: state.anim.workerTotalRounds || 0,
+        processedCount:
+          state.anim.syncedCompleted !== undefined
+            ? Math.min(state.anim.queue.length, state.anim.syncedCompleted)
+            : state.anim.qIdx,
+        mse: state.anim.latestMse ?? null,
+      };
+    } else if (state.anim && state.anim.type === 'chatbot_train') {
+      progress = {
+        mode: 'chatbot',
+        passIdx: state.anim.passIdx || 0,
+        totalPasses: state.anim.totalPasses || 1,
+        segIdx: state.anim.unitIdx || 0,
+        total: state.anim.units.length,
+        processedCount: state.anim.syncedCompleted ?? state.anim.unitIdx ?? 0,
+      };
+    }
+
+    const isChatbot = isChatbotProject(proj);
+    DB.saveSyncRecovery({
+      projectId: proj.id,
+      projectType: proj.projectType,
+      trainingStatus: status,
+      trainingProgress: progress,
+      masterWeights: isChatbot || !proj.network ? null : proj.network.masterWeights,
+      masterBiases: isChatbot || !proj.network ? null : proj.network.masterBiases,
+      adamStep: isChatbot || !proj.network ? 0 : proj.network.adamStep || 0,
+      chatbotState: isChatbot && proj.chatbotModel ? proj.chatbotModel.exportState() : null,
+      hasTrained: proj.hasTrained,
+      updatedAt: Date.now(),
+    });
+  }
+
+  function getActiveProject() {
+    return state.projects.find((p) => p.id === state.activeProjectId) || null;
+  }
+
+  function clampInt(val, min, max, fallback) {
+    const parsed = parseInt(val, 10);
+    if (Number.isNaN(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
+  }
+
+  function getLayerSizes(proj) {
+    if (isChatbotProject(proj)) return [];
+    return [
+      proj.inputCount,
+      ...proj.hiddenCounts.slice(0, proj.hiddenLayerCount),
+      proj.outputCount,
+    ];
+  }
+
+  function createProjectObject(name, options = {}) {
+    const projectType = options.projectType || 'text';
+    if (projectType === 'chatbot') {
+      const orderMode = String(options.chatbotOrderMode ?? options.chatbotOrder ?? 'all5');
+      const plan = resolveNgramCyclePlan(
+        orderMode,
+        options.chatbotProgressive !== undefined ? options.chatbotProgressive : null
+      );
+      const chatbotOrder = plan.maxOrder;
+      const chatbotProgressive = plan.progressive;
+      const chatbotPenaltyRule = options.chatbotPenaltyRule || 'standard';
+      const chatbotModel =
+        options.chatbotModel ||
+        (options.chatbotState
+          ? TokenChatbotModel.fromExport(options.chatbotState)
+          : new TokenChatbotModel({
+              orderMode: plan.modeKey,
+              maxOrder: chatbotOrder,
+              progressiveCycles: chatbotProgressive,
+              penaltyRule: chatbotPenaltyRule,
+            }));
+
+      return {
+        id: options.id || `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        projectType: 'chatbot',
+        inputCount: 0,
+        hiddenLayerCount: 0,
+        hiddenCounts: [],
+        outputCount: 0,
+        network: null,
+        chatbotModel,
+        chatbotSegments: Array.isArray(options.chatbotSegments) ? options.chatbotSegments.slice() : [],
+        chatbotRawText: options.chatbotRawText || '',
+        chatbotSegmentMode: options.chatbotSegmentMode || 'sentences',
+        chatbotOrder,
+        chatbotOrderMode: plan.modeKey,
+        chatbotProgressive,
+        chatbotPenaltyRule,
+        chatbotPasses: Number(options.chatbotPasses) || 2,
+        chatbotChatLog: Array.isArray(options.chatbotChatLog) ? options.chatbotChatLog.slice() : [],
+        chatbotLastStep: options.chatbotLastStep || null,
+        uploadedSamples: [],
+        encodedPairsCache: null,
+        uploadedFileId: options.uploadedFileId || null,
+        uploadedFileName: options.uploadedFileName || '',
+        datasetStats: options.datasetStats || null,
+        sessionPairs: [],
+        hasTrained: Boolean(options.hasTrained),
+        trainingStatus: options.trainingStatus || 'idle',
+        trainingProgress: options.trainingProgress || null,
+        precisionBits: 16,
+        lastSizeDelta: null,
+        validationSplit: 'all',
+        tolerance: 'standard',
+        autoTestAfterTraining: false,
+        validationReport: null,
+        inTestingArea: false,
+        inputValue: options.inputValue || '',
+        expectedOutputValue: options.expectedOutputValue || '',
+        lastResult: options.lastResult || null,
+        epochHistory: [],
+        autoAdjustSummary: null,
+        orderTime: options.orderTime || Date.now(),
+      };
+    }
+
+    const spec = NETWORK_TYPE_SPECS[projectType] || NETWORK_TYPE_SPECS.text;
+
+    const inputCount = options.inputCount ?? spec.inputCount;
+    const hiddenLayerCount = options.hiddenLayerCount ?? spec.hiddenLayerCount;
+    const hiddenCounts = Array.isArray(options.hiddenCounts)
+      ? options.hiddenCounts.slice()
+      : spec.hiddenCounts.slice();
+    const outputCount = options.outputCount ?? spec.outputCount;
+
+    const precisionBits = Number(options.precisionBits) || 16;
+    const network =
+      options.network ||
+      new NeuralNetwork(
+        [inputCount, ...hiddenCounts.slice(0, hiddenLayerCount), outputCount],
+        precisionBits
+      );
+    if (options.network && typeof network.setPrecision === 'function') {
+      network.setPrecision(precisionBits);
+    }
+
+    return {
+      id: options.id || `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      projectType,
+      inputCount,
+      hiddenLayerCount,
+      hiddenCounts,
+      outputCount,
+      network,
+      uploadedSamples: options.uploadedSamples ? options.uploadedSamples.slice() : [],
+      encodedPairsCache: null,
+      uploadedFileId: options.uploadedFileId || null,
+      uploadedFileName: options.uploadedFileName || '',
+      datasetStats: options.datasetStats || null,
+      sessionPairs: options.sessionPairs ? options.sessionPairs.map((p) => ({ ...p })) : [],
+      learnedMemoryPairs: Array.isArray(options.learnedMemoryPairs)
+        ? options.learnedMemoryPairs.map((p) => ({ ...p }))
+        : [],
+      hasTrained: Boolean(options.hasTrained),
+      trainingStatus: options.trainingStatus || 'idle', // 'idle' | 'running' | 'paused' | 'completed'
+      trainingProgress: options.trainingProgress || null,
+      precisionBits,
+      lastSizeDelta: null,
+      validationSplit: options.validationSplit || 'all',
+      tolerance: options.tolerance || 'standard',
+      autoTestAfterTraining:
+        options.autoTestAfterTraining !== undefined ? Boolean(options.autoTestAfterTraining) : true,
+      validationReport: options.validationReport || null,
+      inTestingArea: Boolean(options.inTestingArea),
+      inputValue: options.inputValue || '',
+      expectedOutputValue: options.expectedOutputValue || '',
+      lastResult: options.lastResult || null,
+      epochHistory: Array.isArray(options.epochHistory) ? options.epochHistory.slice() : [],
+      autoAdjustSummary: options.autoAdjustSummary || null,
+      orderTime: options.orderTime || Date.now(),
+    };
+  }
+
+  function cloneNetwork(sourceNet) {
+    const bits = sourceNet.precisionBits || 16;
+    const cloned = new NeuralNetwork(sourceNet.layerSizes.slice(), bits);
+    const srcMasterW = sourceNet.masterWeights || sourceNet.weights;
+    const srcMasterB = sourceNet.masterBiases || sourceNet.biases;
+    cloned.masterWeights = srcMasterW.map((mat) => mat.map((row) => row.slice()));
+    cloned.masterBiases = srcMasterB.map((vec) => vec.slice());
+    cloned.applyPrecision(bits);
+    return cloned;
+  }
+
+  function applyWorkerNetworkState(proj, workerRes) {
+    if (!proj || !proj.network || !workerRes) return;
+    proj.network.masterWeights = workerRes.masterWeights;
+    proj.network.masterBiases = workerRes.masterBiases;
+    if (workerRes.adamState) {
+      proj.network.importAdamState(workerRes.adamState);
+    }
+    proj.network.applyPrecision(proj.precisionBits);
+    state.renderRevision += 1;
+  }
+
+  /** Selects up to maxRecent immediately preceding items plus maxStrided evenly spaced earlier items. */
+  function selectBoundedReplay(queue, endIdx, maxRecent = 10, maxStrided = 10) {
+    if (endIdx <= 0) return [];
+    const recentStart = Math.max(0, endIdx - maxRecent);
+    const replay = queue.slice(recentStart, endIdx);
+    if (recentStart > 0 && maxStrided > 0) {
+      const stride = Math.max(1, Math.floor(recentStart / maxStrided));
+      for (let i = 0; i < recentStart && replay.length < maxRecent + maxStrided; i += stride) {
+        replay.push(queue[i]);
+      }
+    }
+    return replay;
+  }
+
+  /** Sums gradient tensors across worker compute_grad_shard results and returns total MSE + sample count. */
+  function sumWorkerGradientShards(shardResults) {
+    let sumW = null;
+    let sumB = null;
+    let totalMse = 0;
+    let totalCount = 0;
+
+    for (let s = 0; s < shardResults.length; s++) {
+      const res = shardResults[s];
+      if (!res || !res.count) continue;
+      totalMse += res.totalMse || 0;
+      totalCount += res.count;
+
+      if (!sumW) {
+        sumW = res.gradW.map((mat) => mat.map((row) => row.slice()));
+        sumB = res.gradB.map((vec) => vec.slice());
+      } else {
+        for (let l = 0; l < sumW.length; l++) {
+          for (let j = 0; j < sumW[l].length; j++) {
+            sumB[l][j] += res.gradB[l][j];
+            for (let i = 0; i < sumW[l][j].length; i++) {
+              sumW[l][j][i] += res.gradW[l][j][i];
+            }
+          }
+        }
+      }
+    }
+
+    return { sumW, sumB, totalMse, totalCount };
+  }
+
+  function averageWorkerModels(shardResults) {
+    const k = shardResults.length;
+    if (k === 0) return null;
+    if (k === 1) {
+      return {
+        masterWeights: shardResults[0].masterWeights,
+        masterBiases: shardResults[0].masterBiases,
+        avgMse: shardResults[0].avgMse || 0,
+      };
+    }
+
+    const avgW = shardResults[0].masterWeights.map((mat) => mat.map((row) => row.slice()));
+    const avgB = shardResults[0].masterBiases.map((vec) => vec.slice());
+    let sumMse = shardResults[0].avgMse || 0;
+
+    for (let s = 1; s < k; s++) {
+      sumMse += shardResults[s].avgMse || 0;
+      const wMats = shardResults[s].masterWeights;
+      const bVecs = shardResults[s].masterBiases;
+      for (let l = 0; l < avgW.length; l++) {
+        for (let j = 0; j < avgW[l].length; j++) {
+          avgB[l][j] += bVecs[l][j];
+          for (let i = 0; i < avgW[l][j].length; i++) {
+            avgW[l][j][i] += wMats[l][j][i];
+          }
+        }
+      }
+    }
+
+    for (let l = 0; l < avgW.length; l++) {
+      for (let j = 0; j < avgW[l].length; j++) {
+        avgB[l][j] /= k;
+        for (let i = 0; i < avgW[l][j].length; i++) {
+          avgW[l][j][i] /= k;
+        }
+      }
+    }
+
+    return {
+      masterWeights: avgW,
+      masterBiases: avgB,
+      avgMse: sumMse / k,
+    };
+  }
+
+  // =========================================================================
+  // Saved Uploaded JSON Files Library (Right Sidebar Top)
+  // =========================================================================
+  function renderSavedFilesLibrary() {
+    const proj = getActiveProject();
+    savedFilesCountEl.textContent = String(state.savedFiles.length);
+    savedFilesListEl.innerHTML = '';
+
+    if (state.savedFiles.length === 0) {
+      const note = document.createElement('div');
+      note.className = 'muted-note';
+      note.textContent = 'No saved files yet — upload below to store';
+      savedFilesListEl.appendChild(note);
+      return;
+    }
+
+    for (const fileRec of state.savedFiles) {
+      const row = document.createElement('div');
+      const isAttached = Boolean(proj && proj.uploadedFileId === fileRec.id);
+      row.className = `saved-file-row${isAttached ? ' active' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'saved-file-info';
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'saved-file-name';
+      nameEl.textContent = fileRec.name;
+      nameEl.title = fileRec.name;
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'saved-file-meta';
+      if (fileRec.kind === 'raw-text') {
+        const segs = fileRec.segmentsMeta?.segmentCount ?? fileRec.segments?.length ?? 0;
+        const wds = fileRec.segmentsMeta?.totalTokens ?? 0;
+        metaEl.textContent = `${segs} segs · ${wds} tok · ${formatByteSize(fileRec.sizeBytes || 0)}`;
+      } else {
+        const qCount = fileRec.datasetStats?.totalQuestions ?? fileRec.samples?.length ?? 0;
+        metaEl.textContent = `${qCount} Q · ${formatByteSize(fileRec.sizeBytes || 0)}`;
+      }
+
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'saved-file-actions';
+
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'use-file-btn';
+      useBtn.textContent = isAttached ? 'Active' : 'Use';
+      useBtn.disabled = Boolean(state.anim) || !proj;
+      useBtn.addEventListener('click', () => {
+        if (state.anim) return;
+        attachSavedFileToActiveProject(fileRec);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'project-delete-btn';
+      delBtn.title = `Remove ${fileRec.name} from saved files`;
+      delBtn.textContent = '×';
+      delBtn.disabled = Boolean(state.anim);
+      delBtn.addEventListener('click', async () => {
+        if (state.anim) return;
+        await DB.deleteUploadedFileRecord(fileRec.id);
+        state.savedFiles = state.savedFiles.filter((f) => f.id !== fileRec.id);
+        for (const p of state.projects) {
+          if (p.uploadedFileId === fileRec.id) {
+            p.uploadedFileId = null;
+          }
+        }
+        renderSavedFilesLibrary();
+      });
+
+      actions.appendChild(useBtn);
+      actions.appendChild(delBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      savedFilesListEl.appendChild(row);
+    }
+  }
+
+  async function attachSavedFileToActiveProject(fileRec) {
+    const proj = getActiveProject();
+    if (!proj || !fileRec) return;
+
+    if (isChatbotProject(proj)) {
+      let rawText = fileRec.rawContent || '';
+      if (!rawText && Array.isArray(fileRec.samples) && fileRec.samples.length > 0) {
+        rawText = fileRec.samples.map((s) => `${s.input} ${s.output}`).join('\n');
+      }
+      if (!rawText && Array.isArray(fileRec.segments)) {
+        rawText = fileRec.segments.map((s) => s.text).join('\n');
+      }
+      if (!rawText.trim()) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = 'File contains no readable text.';
+        return;
+      }
+      const segRes = await computePool.runTask('chatbot_segment', {
+        filename: fileRec.name,
+        content: rawText,
+        segmentMode: proj.chatbotSegmentMode || 'sentences',
+      });
+      const stats = estimateChatbotStorageStats(proj.chatbotModel, segRes.segmentCount);
+      if (stats.exceedsLimit) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = 'Exceeds 20 MB cap.';
+        return;
+      }
+      proj.uploadedFileId = fileRec.id;
+      proj.uploadedFileName = fileRec.name;
+      proj.chatbotRawText = rawText.slice(0, 3000000);
+      proj.chatbotSegments = segRes.segments;
+      proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
+      proj.trainingProgress = null;
+      syncUIFromProject(proj);
+      persistProject(proj, true);
+      return;
+    }
+
+    if (!fileRec.samples || fileRec.samples.length === 0) {
+      if (fileRec.rawContent) {
+        const parsed = await computePool.runTask('parse_file', {
+          filename: fileRec.name,
+          content: fileRec.rawContent,
+        });
+        if (parsed.samples && parsed.samples.length > 0) {
+          fileRec.samples = parsed.samples;
+          fileRec.datasetStats = parsed;
+        }
+      }
+      if (!fileRec.samples || fileRec.samples.length === 0) {
+        fileStatusEl.textContent = 'Raw text files belong to Token Chatbot projects.';
+        return;
+      }
+    }
+
+    // Enforce 20 MB model size cap before attaching
+    const testMeta = {
+      projectName: proj.name,
+      projectType: proj.projectType,
+      bits: proj.precisionBits,
+      trainedPairs: fileRec.samples,
+    };
+    const projectedStats = computeNetworkStorageStats(proj.network, proj.precisionBits, testMeta);
+    if (projectedStats.exceedsLimit) {
+      sizeLimitAlert.hidden = false;
+      sizeLimitAlert.textContent = `Blocked: dataset + model (${formatByteSize(projectedStats.downloadBytes)}) exceeds 20.00 MB limit.`;
+      fileStatusEl.textContent = 'Exceeds 20 MB maximum model size cap.';
+      return;
+    }
+
+    sizeLimitAlert.hidden = true;
+    proj.uploadedFileId = fileRec.id;
+    proj.uploadedFileName = fileRec.name;
+    proj.uploadedSamples = fileRec.samples.slice();
+    proj.datasetStats = fileRec.datasetStats;
+    proj.encodedPairsCache = null;
+    proj.validationReport = null;
+    proj.inTestingArea = false;
+    proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
+    proj.trainingProgress = null;
+
+    if (proj.uploadedSamples.length > 0) {
+      proj.inputValue = proj.uploadedSamples[0].input;
+      proj.expectedOutputValue = proj.uploadedSamples[0].output;
+    }
+
+    syncUIFromProject(proj);
+    persistProject(proj, true);
+
+    ensureEncodedPairsAsync(proj).then(() => {
+      if (getActiveProject()?.id === proj.id) {
+        renderProjectSizePanel(proj);
+      }
+    });
+    scrollSidebarDownToDataset();
+  }
+
+  function renderProjectsList() {
+    projectsListEl.innerHTML = '';
+    for (const proj of state.projects) {
+      const row = document.createElement('div');
+      row.className = `project-row${proj.id === state.activeProjectId ? ' active' : ''}`;
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'project-select-btn';
+
+      const nameLine = document.createElement('div');
+      nameLine.className = 'project-name-line';
+      if (proj.trainingStatus === 'paused') {
+        const dot = document.createElement('span');
+        dot.className = 'paused-dot';
+        dot.title = 'Paused — Ready to Resume';
+        nameLine.appendChild(dot);
+      } else if (proj.hasTrained) {
+        const dot = document.createElement('span');
+        dot.className = 'trained-dot';
+        dot.title = 'Trained';
+        nameLine.appendChild(dot);
+      }
+      const nameTxt = document.createElement('span');
+      nameTxt.textContent = proj.name;
+      nameLine.appendChild(nameTxt);
+
+      const metaLine = document.createElement('div');
+      metaLine.className = 'project-meta-line';
+      if (isChatbotProject(proj)) {
+        const segCount = proj.chatbotSegments?.length || 0;
+        const statusSuffix = proj.trainingStatus === 'paused' ? ' · Paused' : '';
+        metaLine.textContent = `Token Chatbot · ${proj.chatbotModel?.vocabCount || 0}w · ${segCount}s${statusSuffix}`;
+      } else {
+        const typeLabel = NETWORK_TYPE_SPECS[proj.projectType]?.label || 'Text / Q&A';
+        const statusSuffix = proj.trainingStatus === 'paused' ? ' · Paused' : '';
+        metaLine.textContent = `${typeLabel} · ${getLayerSizes(proj).join('-')}${statusSuffix}`;
+      }
+
+      selectBtn.appendChild(nameLine);
+      selectBtn.appendChild(metaLine);
+      selectBtn.addEventListener('click', () => {
+        if (state.anim) return;
+        switchProject(proj.id);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'project-delete-btn';
+      delBtn.title = `Delete ${proj.name}`;
+      delBtn.setAttribute('aria-label', `Delete ${proj.name}`);
+      delBtn.textContent = '×';
+      delBtn.disabled = Boolean(state.anim);
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.anim) return;
+        openDeleteConfirmModal(proj);
+      });
+
+      row.appendChild(selectBtn);
+      row.appendChild(delBtn);
+      projectsListEl.appendChild(row);
+    }
+  }
+
+  function renderHiddenLayerInputs(proj) {
+    hiddenLayersInputsEl.innerHTML = '';
+    if (!proj) return;
+    for (let i = 0; i < proj.hiddenLayerCount; i++) {
+      if (proj.hiddenCounts[i] === undefined) {
+        proj.hiddenCounts[i] = 4;
+      }
+      const chip = document.createElement('label');
+      chip.className = 'field-chip';
+
+      const span = document.createElement('span');
+      span.className = 'chip-label';
+      const dot = document.createElement('span');
+      dot.className = 'ring-dot ring-yellow';
+      span.appendChild(dot);
+      span.appendChild(document.createTextNode(`H${i + 1}`));
+
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '1';
+      input.max = '64';
+      input.value = String(proj.hiddenCounts[i]);
+      input.setAttribute('aria-label', `Hidden layer ${i + 1} neurons`);
+
+      input.addEventListener('input', () => {
+        if (state.anim) return;
+        const active = getActiveProject();
+        if (!active) return;
+        const prevVal = active.hiddenCounts[i];
+        const nextVal = clampInt(input.value, 1, 64, prevVal);
+        const testSizes = getLayerSizes(active);
+        testSizes[1 + i] = nextVal;
+        if (!validateArchitectureWithinCap(active, testSizes, active.precisionBits)) {
+          input.value = String(prevVal);
+          return;
+        }
+        active.hiddenCounts[i] = nextVal;
+        rebuildActiveNetwork();
+      });
+
+      input.addEventListener('blur', () => {
+        const active = getActiveProject();
+        if (active) input.value = String(active.hiddenCounts[i]);
+      });
+
+      chip.appendChild(span);
+      chip.appendChild(input);
+      hiddenLayersInputsEl.appendChild(chip);
+    }
+  }
+
+  function validateArchitectureWithinCap(proj, proposedSizes, proposedBits) {
+    const stats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    const estPairsBytes = Math.max(0, stats.downloadBytes - estimateArchitectureDownloadBytes(proj.network.layerSizes, proj.precisionBits, 0));
+    const estTotal = estimateArchitectureDownloadBytes(proposedSizes, proposedBits, estPairsBytes);
+    if (estTotal > MAX_MODEL_BYTES) {
+      sizeLimitAlert.hidden = false;
+      sizeLimitAlert.textContent = `Blocked: exceeds 20.00 MB max model cap (${formatByteSize(estTotal)}).`;
+      return false;
+    }
+    sizeLimitAlert.hidden = true;
+    return true;
+  }
+
+  function applyRollingTrackOffset(localIdx) {
+    if (localIdx <= 0) {
+      datasetRollingTrackEl.style.transform = 'translateY(0px)';
+      return;
+    }
+    const cards = datasetRollingTrackEl.children;
+    if (localIdx < cards.length) {
+      const targetTop = cards[localIdx].offsetTop;
+      datasetRollingTrackEl.style.transform = `translateY(-${targetTop}px)`;
+    }
+  }
+
+  function renderDatasetSummary(proj, options = {}) {
+    const {
+      activeTrainIdx = -1,
+      pausedIdx = -1,
+      doneTrainIndices = null,
+      doneTrainBefore = -1,
+      activeTestIdx = -1,
+      doneTestIndices = null,
+      doneTestBefore = -1,
+      rolling = false,
+      rollingFocusIdx = -1,
+      forceRebuild = false,
+    } = options;
+
+    if (!proj || !proj.datasetStats || proj.uploadedSamples.length === 0) {
+      datasetSummaryEl.hidden = true;
+      validationOptionsPanel.hidden = true;
+      datasetRollingTrackEl.innerHTML = '';
+      datasetItemsListEl.classList.remove('is-rolling');
+      datasetRollingTrackEl.style.transform = 'translateY(0px)';
+      state.renderedWindow = null;
+      return;
+    }
+
+    const total = proj.uploadedSamples.length;
+    const stats = proj.datasetStats;
+    datasetSummaryEl.hidden = false;
+    validationOptionsPanel.hidden = false;
+    countQuestionsEl.textContent = String(stats.totalQuestions);
+    countInputsEl.textContent = String(stats.totalInputs);
+    countOutputsEl.textContent = String(stats.totalOutputs);
+    tokensTotalNoteEl.textContent = `Tokens separated: ${stats.totalInputTokens} input · ${stats.totalOutputTokens} output`;
+
+    datasetItemsListEl.classList.toggle('is-rolling', rolling);
+
+    const { trainPairs } = splitDatasetForValidation(
+      proj.uploadedSamples,
+      proj.validationSplit
+    );
+    const splitBoundary =
+      proj.validationSplit === 'split-80-20' && total >= 2 ? trainPairs.length : total;
+
+    const focusIdx = rollingFocusIdx >= 0 ? rollingFocusIdx : pausedIdx >= 0 ? pausedIdx : 0;
+    const curWin = state.renderedWindow;
+    const needNewWindow =
+      forceRebuild ||
+      !curWin ||
+      curWin.projId !== proj.id ||
+      curWin.splitMode !== proj.validationSplit ||
+      curWin.total !== total ||
+      focusIdx < curWin.winStart ||
+      focusIdx >= curWin.winEnd - 3;
+
+    let winStart;
+    let winEnd;
+    if (needNewWindow) {
+      winStart = rolling || pausedIdx >= 0 ? Math.max(0, focusIdx - 1) : 0;
+      winEnd = Math.min(total, winStart + DATASET_WINDOW_SIZE);
+      state.renderedWindow = {
+        projId: proj.id,
+        splitMode: proj.validationSplit,
+        total,
+        winStart,
+        winEnd,
+      };
+      datasetRollingTrackEl.innerHTML = '';
+
+      for (let idx = winStart; idx < winEnd; idx++) {
+        const item = proj.uploadedSamples[idx];
+        const card = document.createElement('div');
+        card.className = 'dataset-item';
+        card.dataset.idx = String(idx);
+
+        const head = document.createElement('div');
+        head.className = 'dataset-item-head';
+        const titleSpan = document.createElement('span');
+        const isValSplitItem = proj.validationSplit === 'split-80-20' && idx >= splitBoundary;
+        const roleTag = isValSplitItem
+          ? ' [Val]'
+          : proj.validationSplit === 'split-80-20'
+            ? ' [Train]'
+            : '';
+        titleSpan.textContent = `Question #${idx + 1}${roleTag}`;
+
+        const stateSpan = document.createElement('span');
+        stateSpan.className = 'dataset-item-state';
+        head.appendChild(titleSpan);
+        head.appendChild(stateSpan);
+
+        const inLine = document.createElement('div');
+        inLine.className = 'dataset-item-line';
+        const inTag = document.createElement('span');
+        inTag.className = 'tag-in';
+        inTag.textContent = 'In:';
+        const inTxt = document.createElement('span');
+        inTxt.textContent = item.input;
+        inLine.appendChild(inTag);
+        inLine.appendChild(inTxt);
+
+        const inTok = document.createElement('div');
+        inTok.className = 'dataset-tokens';
+        inTok.textContent = `In tokens (${item.inputTokens.length}): [${item.inputTokens.join(', ')}]`;
+
+        const outLine = document.createElement('div');
+        outLine.className = 'dataset-item-line';
+        const outTag = document.createElement('span');
+        outTag.className = 'tag-out';
+        outTag.textContent = 'Out:';
+        const outTxt = document.createElement('span');
+        outTxt.textContent = item.output;
+        outLine.appendChild(outTag);
+        outLine.appendChild(outTxt);
+
+        const outTok = document.createElement('div');
+        outTok.className = 'dataset-tokens';
+        outTok.textContent = `Out tokens (${item.outputTokens.length}): [${item.outputTokens.join(', ')}]`;
+
+        card.appendChild(head);
+        card.appendChild(inLine);
+        card.appendChild(inTok);
+        card.appendChild(outLine);
+        card.appendChild(outTok);
+        datasetRollingTrackEl.appendChild(card);
+      }
+    } else {
+      winStart = curWin.winStart;
+      winEnd = curWin.winEnd;
+    }
+
+    const cards = datasetRollingTrackEl.children;
+    for (let c = 0; c < cards.length; c++) {
+      const card = cards[c];
+      const idx = winStart + c;
+      const isTested =
+        (doneTestIndices && doneTestIndices.has(idx)) || (doneTestBefore >= 0 && idx < doneTestBefore);
+      const isTrained =
+        (doneTrainIndices && doneTrainIndices.has(idx)) ||
+        (doneTrainBefore >= 0 && idx < doneTrainBefore);
+
+      let cls = 'dataset-item';
+      let label = 'Queued';
+      if (activeTestIdx === idx) {
+        cls += ' is-testing';
+        label = 'Testing...';
+      } else if (activeTrainIdx === idx) {
+        cls += ' is-active';
+        label = 'Training...';
+      } else if (pausedIdx === idx) {
+        cls += ' is-active';
+        label = 'Paused Here';
+      } else if (isTested) {
+        cls += ' is-done';
+        label = 'Tested';
+      } else if (isTrained) {
+        cls += ' is-done';
+        label = 'Trained';
+      }
+
+      card.className = cls;
+      const stateEl = card.querySelector('.dataset-item-state');
+      if (stateEl && stateEl.textContent !== label) {
+        stateEl.textContent = label;
+      }
+    }
+
+    if (rolling && rollingFocusIdx >= 0) {
+      const localIdx = Math.max(0, rollingFocusIdx - winStart);
+      if (needNewWindow && localIdx > 0) {
+        datasetRollingTrackEl.style.transition = 'none';
+        applyRollingTrackOffset(localIdx - 1);
+        void datasetRollingTrackEl.offsetHeight;
+        datasetRollingTrackEl.style.transition = '';
+      }
+      requestAnimationFrame(() => applyRollingTrackOffset(localIdx));
+    } else if (!rolling) {
+      datasetRollingTrackEl.style.transform = 'translateY(0px)';
+    }
+  }
+
+  function renderValidationReport(proj) {
+    const report = proj?.validationReport;
+    if (!report || !report.rows || report.rows.length === 0) {
+      validationResultsBox.hidden = true;
+      validationScoreBadge.hidden = true;
+      validationResultsList.innerHTML = '';
+      testingAreaEl.classList.toggle('is-highlighted', Boolean(proj?.inTestingArea));
+      return;
+    }
+
+    testingAreaEl.classList.toggle('is-highlighted', Boolean(proj.inTestingArea));
+    validationResultsBox.hidden = false;
+    validationScoreBadge.hidden = false;
+
+    const pct = Math.round((report.passed / report.total) * 100);
+    const allGood = report.passed === report.total;
+    validationScoreBadge.className = `status-badge ${allGood ? 'correct' : 'incorrect'}`;
+    validationScoreBadge.textContent = `${report.passed} / ${report.total} (${pct}%)`;
+
+    const shownNote =
+      report.rows.length > VALIDATION_DISPLAY_LIMIT
+        ? ` · Showing ${VALIDATION_DISPLAY_LIMIT} of ${report.rows.length}`
+        : '';
+    validationSummaryNote.textContent = `Mode: ${report.modeLabel} · Tolerance: ${report.tolerance} · Avg RMSE: ${report.avgRmse}${shownNote}`;
+
+    const displayRows =
+      report.rows.length <= VALIDATION_DISPLAY_LIMIT
+        ? report.rows
+        : [
+            ...report.rows.filter((r) => !r.isCorrect).slice(0, 30),
+            ...report.rows.filter((r) => r.isCorrect).slice(0, 30),
+          ].slice(0, VALIDATION_DISPLAY_LIMIT);
+
+    validationResultsList.innerHTML = '';
+    for (const r of displayRows) {
+      const row = document.createElement('div');
+      row.className = 'val-result-row';
+
+      const top = document.createElement('div');
+      top.className = 'val-result-top';
+
+      const inEl = document.createElement('span');
+      inEl.className = 'val-result-in';
+      inEl.textContent = r.inputRaw;
+
+      const badge = document.createElement('span');
+      badge.className = `status-badge ${r.isCorrect ? 'correct' : 'incorrect'}`;
+      badge.textContent = r.isCorrect ? 'Correct' : 'Not Correct';
+
+      top.appendChild(inEl);
+      top.appendChild(badge);
+
+      const detail = document.createElement('div');
+      detail.className = 'val-result-detail';
+      detail.textContent = `Pred: ${r.predictedLabel} | Exp: ${r.expectedRaw} | RMSE: ${r.rmse ?? '-'}`;
+
+      row.style.cursor = 'pointer';
+      row.title = 'Click to view model output in sidebar chart';
+      row.addEventListener('click', () => {
+        inputField.value = r.inputRaw;
+        expectedOutputField.value = r.expectedRaw;
+        updateNumbersPreview();
+        state.chartTab = 'output';
+        const expectedVec = roundVec(
+          encodeTextToVector(r.expectedRaw, proj.outputCount, { isTarget: true }).vector,
+          3
+        );
+        showPredictionResult({
+          modeLabel: 'Sample Output',
+          predictedLabel: r.predictedLabel,
+          rawVector: r.rawVector,
+          expectedVector: expectedVec,
+          inputRaw: r.inputRaw,
+          expectedRaw: r.expectedRaw,
+          hasExpected: true,
+          isCorrect: r.isCorrect,
+          note: `Expected: "${r.expectedRaw}" · RMSE: ${r.rmse ?? '-'}`,
+        });
+      });
+
+      row.appendChild(top);
+      row.appendChild(detail);
+      validationResultsList.appendChild(row);
+    }
+  }
+
+  /** Appends an evaluated training snapshot (accuracy, MSE, |W|) to the project's chart history. */
+  function recordEpochHistoryPoint(proj, evalPairs, vocab, epochOverride = null) {
+    if (!proj || !proj.network || !Array.isArray(evalPairs) || evalPairs.length === 0) return null;
+    const wm = computeWeightMetrics(proj.network);
+    const ev = evaluateNetworkDataset(
+      proj.network,
+      evalPairs,
+      vocab && vocab.length > 0 ? vocab : evalPairs,
+      proj.outputCount,
+      proj.tolerance
+    );
+    if (!Array.isArray(proj.epochHistory)) proj.epochHistory = [];
+    const nextEp =
+      epochOverride !== null
+        ? epochOverride
+        : proj.epochHistory.length > 0
+          ? proj.epochHistory[proj.epochHistory.length - 1].epoch + 1
+          : 1;
+    const entry = {
+      epoch: nextEp,
+      accuracyPct: ev.accuracyPct,
+      mse: ev.mse,
+      avgWeightMag: wm.meanAbsWeight,
+      archLabel: proj.network.layerSizes.join('-'),
+    };
+    proj.epochHistory.push(entry);
+    if (proj.epochHistory.length > 60) {
+      proj.epochHistory = proj.epochHistory.slice(-60);
+    }
+    return entry;
+  }
+
+  /** Updates the training-section persistence badge showing whether model weights are saved. */
+  function updateWeightsPersistenceUI(proj) {
+    if (nnWeightsStatusNote) {
+      if (proj && !isChatbotProject(proj) && proj.hasTrained) {
+        nnWeightsStatusNote.className = 'weights-status-note saved';
+        const memLen = proj.learnedMemoryPairs?.length || 0;
+        nnWeightsStatusNote.textContent =
+          memLen > 0
+            ? `Saved Weights (${memLen} learned) · New files train on same weights`
+            : 'Saved Weights Active · Retrains keep these weights';
+      } else {
+        nnWeightsStatusNote.className = 'weights-status-note';
+        nnWeightsStatusNote.textContent = 'Fresh weights · Not trained yet';
+      }
+    }
+
+    if (cbWeightsStatusNote) {
+      const m = proj && isChatbotProject(proj) ? proj.chatbotModel : null;
+      const hasSaved = Boolean(
+        m && (proj.hasTrained || m.totalChecks > 0 || m.getTransitionCount() > 0)
+      );
+      if (hasSaved) {
+        cbWeightsStatusNote.className = 'weights-status-note saved';
+        cbWeightsStatusNote.textContent = `Saved Token Weights (${m.vocabCount}w · ${m.getTransitionCount()} links) · Trains cumulatively`;
+      } else {
+        cbWeightsStatusNote.className = 'weights-status-note';
+        cbWeightsStatusNote.textContent = 'Fresh token model · Untrained';
+      }
+    }
+  }
+
+  /** Stores up to 240 deduplicated representative Q&A pairs across prior trainings so new files preserve older memory. */
+  function mergeLearnedMemoryPairs(proj, newlyTrainedPairs) {
+    if (!proj || !Array.isArray(newlyTrainedPairs) || newlyTrainedPairs.length === 0) return;
+    if (!Array.isArray(proj.learnedMemoryPairs)) proj.learnedMemoryPairs = [];
+    const maxCap = 240;
+    const sampleCap = 80;
+    const stride =
+      newlyTrainedPairs.length > sampleCap
+        ? Math.max(1, Math.floor(newlyTrainedPairs.length / sampleCap))
+        : 1;
+
+    const byKey = new Map();
+    for (const old of proj.learnedMemoryPairs) {
+      if (old?.inputRaw && old?.outputRaw) {
+        byKey.set(old.inputRaw.trim().toLowerCase(), {
+          inputRaw: old.inputRaw.trim(),
+          outputRaw: old.outputRaw.trim(),
+        });
+      }
+    }
+    for (let i = 0; i < newlyTrainedPairs.length; i += stride) {
+      const p = newlyTrainedPairs[i];
+      if (!p?.inputRaw || !p?.outputRaw) continue;
+      byKey.set(p.inputRaw.trim().toLowerCase(), {
+        inputRaw: p.inputRaw.trim(),
+        outputRaw: p.outputRaw.trim(),
+      });
+    }
+    const merged = Array.from(byKey.values());
+    proj.learnedMemoryPairs =
+      merged.length > maxCap ? merged.slice(merged.length - maxCap) : merged;
+  }
+
+  /** Encodes up to maxItems previously learned pairs for cross-file replay & decoding vocabulary. */
+  function encodeLearnedMemoryPairs(proj, excludeKeys = null, maxItems = 40) {
+    if (!proj || !Array.isArray(proj.learnedMemoryPairs) || proj.learnedMemoryPairs.length === 0) {
+      return [];
+    }
+    const filtered = proj.learnedMemoryPairs.filter(
+      (p) => !excludeKeys || !excludeKeys.has(`${p.inputRaw.toLowerCase()}==>${p.outputRaw.toLowerCase()}`)
+    );
+    if (filtered.length === 0) return [];
+    const stride =
+      filtered.length > maxItems ? Math.max(1, Math.floor(filtered.length / maxItems)) : 1;
+    const encoded = [];
+    for (let i = 0; i < filtered.length && encoded.length < maxItems; i += stride) {
+      const p = filtered[i];
+      encoded.push({
+        origIdx: -1,
+        inputRaw: p.inputRaw,
+        outputRaw: p.outputRaw,
+        inputVec: encodeTextToVector(p.inputRaw, proj.inputCount, { isTarget: false }).vector,
+        targetVec: encodeTextToVector(p.outputRaw, proj.outputCount, { isTarget: true }).vector,
+      });
+    }
+    return encoded;
+  }
+
+  /** Updates the left CPU/Segment Dashboard badge and telemetry note. */
+  function updateSegmentDashboardUI(proj, liveInfo = null) {
+    if (!autoAdjustSegmentBtn || !segmentHealthBadge || !segmentAdjustNote) return;
+
+    if (!proj || !proj.network) {
+      autoAdjustSegmentBtn.classList.remove('running');
+      segmentHealthBadge.hidden = true;
+      segmentAdjustNote.textContent = 'Create or select a project first';
+      return;
+    }
+
+    if (liveInfo) {
+      autoAdjustSegmentBtn.classList.add('running');
+      segmentHealthBadge.hidden = false;
+      segmentHealthBadge.className = `segment-badge ${liveInfo.accuracyPct >= 85 ? 'good' : ''}`;
+      segmentHealthBadge.textContent = `${liveInfo.accuracyPct}% Acc`;
+      segmentAdjustNote.textContent = `Epoch ${liveInfo.epoch}/${liveInfo.totalEpochs} · Seg [${liveInfo.archLabel}] · MSE ${liveInfo.mse.toFixed(4)} · |W| ${liveInfo.avgWeightMag.toFixed(2)}`;
+      return;
+    }
+
+    autoAdjustSegmentBtn.classList.remove('running');
+    const summary = proj.autoAdjustSummary;
+    const wm = computeWeightMetrics(proj.network);
+    const archLabel = proj.network.layerSizes.join('-');
+
+    if (summary) {
+      segmentHealthBadge.hidden = false;
+      segmentHealthBadge.className = `segment-badge ${summary.accuracyPct >= 85 ? 'good' : ''}`;
+      segmentHealthBadge.textContent = `${summary.accuracyPct}% · [${archLabel}]`;
+      segmentAdjustNote.textContent = `${summary.reason} (|W| ${wm.meanAbsWeight.toFixed(2)}, ${summary.epochsRun} ep)`;
+    } else if (proj.validationReport && proj.validationReport.total > 0) {
+      const pct = Math.round((proj.validationReport.passed / proj.validationReport.total) * 100);
+      segmentHealthBadge.hidden = false;
+      segmentHealthBadge.className = `segment-badge ${pct >= 85 ? 'good' : ''}`;
+      segmentHealthBadge.textContent = `${pct}% · [${archLabel}]`;
+      segmentAdjustNote.textContent = `Avg |W|: ${wm.meanAbsWeight.toFixed(2)} · Click Auto-Adjust to tune segment`;
+    } else {
+      segmentHealthBadge.hidden = false;
+      segmentHealthBadge.className = 'segment-badge';
+      segmentHealthBadge.textContent = `[${archLabel}]`;
+      segmentAdjustNote.textContent = `Avg |W|: ${wm.meanAbsWeight.toFixed(2)} · Ready to auto-adjust & train`;
+    }
+  }
+
+  /** Safely populates the sidebar chart footer legend using DOM text nodes instead of HTML interpolation. */
+  function setChartLegend(items) {
+    chartFooterLegend.innerHTML = '';
+    for (const item of items) {
+      const span = document.createElement('span');
+      const dot = document.createElement('span');
+      dot.className = 'legend-dot';
+      dot.style.background = item.color;
+      span.appendChild(dot);
+      span.appendChild(document.createTextNode(item.label));
+      chartFooterLegend.appendChild(span);
+    }
+  }
+
+  /** Renders the compact sidebar Output Bars or Per-Epoch Training chart canvas. */
+  function renderSidebarOutputChart(proj) {
+    if (!outputChartPanel || !sidebarOutputChart || !chartFooterLegend) return;
+
+    const hasEpochs = Boolean(proj && proj.epochHistory && proj.epochHistory.length > 0);
+    const isActiveTrainOrAdjust = Boolean(
+      state.anim && (state.anim.type === 'auto_adjust' || state.anim.type === 'train')
+    );
+    const shouldShow = Boolean(
+      proj &&
+        proj.network &&
+        (proj.hasTrained || proj.lastResult || hasEpochs || isActiveTrainOrAdjust)
+    );
+
+    if (!shouldShow) {
+      outputChartPanel.hidden = true;
+      return;
+    }
+
+    outputChartPanel.hidden = false;
+    chartTabOutput.classList.toggle('active', state.chartTab === 'output');
+    chartTabEpochs.classList.toggle('active', state.chartTab === 'epochs');
+    chartTabOutput.setAttribute('aria-selected', state.chartTab === 'output' ? 'true' : 'false');
+    chartTabEpochs.setAttribute('aria-selected', state.chartTab === 'epochs' ? 'true' : 'false');
+
+    const dpr = computeEffectiveDpr(window.devicePixelRatio);
+    const cssW = Math.max(220, Math.round(sidebarOutputChart.clientWidth || 262));
+    const cssH = 148;
+    if (
+      sidebarOutputChart.width !== Math.round(cssW * dpr) ||
+      sidebarOutputChart.height !== Math.round(cssH * dpr)
+    ) {
+      sidebarOutputChart.width = Math.round(cssW * dpr);
+      sidebarOutputChart.height = Math.round(cssH * dpr);
+    }
+
+    const cctx = sidebarOutputChart.getContext('2d');
+    cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cctx.clearRect(0, 0, cssW, cssH);
+    cctx.fillStyle = '#060608';
+    cctx.fillRect(0, 0, cssW, cssH);
+
+    const padL = 28;
+    const padR = 10;
+    const padT = 16;
+    const padB = 22;
+    const plotW = Math.max(40, cssW - padL - padR);
+    const plotH = Math.max(40, cssH - padT - padB);
+
+    // Subtle horizontal guide lines
+    cctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    cctx.lineWidth = 1;
+    cctx.font = '9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    cctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    cctx.textAlign = 'right';
+    cctx.textBaseline = 'middle';
+
+    if (state.chartTab === 'epochs') {
+      const history = proj.epochHistory || [];
+      for (const tick of [0, 0.5, 1]) {
+        const gy = padT + plotH * (1 - tick);
+        cctx.beginPath();
+        cctx.moveTo(padL, gy);
+        cctx.lineTo(padL + plotW, gy);
+        cctx.stroke();
+        cctx.fillText(`${Math.round(tick * 100)}%`, padL - 4, gy);
+      }
+
+      if (history.length === 0) {
+        cctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        cctx.textAlign = 'center';
+        cctx.fillText('Run Start or Auto-Adjust to trace epochs', padL + plotW / 2, padT + plotH / 2);
+        chartMetaBadge.textContent = 'No Epochs';
+        chartFooterLegend.textContent = 'Epoch accuracy, MSE & weight magnitude appear here';
+        return;
+      }
+
+      const maxMse = Math.max(0.05, ...history.map((h) => h.mse || 0));
+      const maxWeight = Math.max(1.5, ...history.map((h) => h.avgWeightMag || 0));
+      const n = history.length;
+
+      const xAt = (idx) => (n === 1 ? padL + plotW / 2 : padL + (plotW * idx) / (n - 1));
+      const drawSeries = (getter, color, lineWidth = 1.8, fillArea = false) => {
+        cctx.save();
+        cctx.beginPath();
+        for (let i = 0; i < n; i++) {
+          const val = Math.max(0, Math.min(1, getter(history[i])));
+          const px = xAt(i);
+          const py = padT + plotH * (1 - val);
+          if (i === 0) cctx.moveTo(px, py);
+          else cctx.lineTo(px, py);
+        }
+        cctx.strokeStyle = color;
+        cctx.lineWidth = lineWidth;
+        cctx.stroke();
+
+        if (fillArea && n > 1) {
+          cctx.lineTo(xAt(n - 1), padT + plotH);
+          cctx.lineTo(xAt(0), padT + plotH);
+          cctx.closePath();
+          cctx.fillStyle = 'rgba(48, 209, 88, 0.10)';
+          cctx.fill();
+        }
+        const lastVal = Math.max(0, Math.min(1, getter(history[n - 1])));
+        cctx.beginPath();
+        cctx.arc(xAt(n - 1), padT + plotH * (1 - lastVal), 3, 0, Math.PI * 2);
+        cctx.fillStyle = color;
+        cctx.fill();
+        cctx.restore();
+      };
+
+      drawSeries((h) => (h.mse || 0) / maxMse, '#0a84ff', 1.6, false);
+      drawSeries((h) => (h.avgWeightMag || 0) / maxWeight, '#ffd60a', 1.5, false);
+      drawSeries((h) => (h.accuracyPct || 0) / 100, '#30d158', 2.0, true);
+
+      cctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      cctx.textAlign = 'left';
+      cctx.textBaseline = 'top';
+      cctx.fillText(`Ep ${history[0].epoch}`, padL, padT + plotH + 6);
+      cctx.textAlign = 'right';
+      const last = history[n - 1];
+      cctx.fillText(`Ep ${last.epoch}`, padL + plotW, padT + plotH + 6);
+
+      chartMetaBadge.textContent = `Ep ${last.epoch} · ${last.accuracyPct}%`;
+      setChartLegend([
+        { color: '#30d158', label: `Acc ${last.accuracyPct}%` },
+        { color: '#0a84ff', label: `MSE ${(last.mse || 0).toFixed(4)}` },
+        { color: '#ffd60a', label: `|W| ${(last.avgWeightMag || 0).toFixed(2)}` },
+      ]);
+      return;
+    }
+
+    // Model Output Tab (Active Model Neuron Output Bars vs Expected Target)
+    for (const tick of [0, 0.5, 1]) {
+      const gy = padT + plotH * (1 - tick);
+      cctx.beginPath();
+      cctx.moveTo(padL, gy);
+      cctx.lineTo(padL + plotW, gy);
+      cctx.stroke();
+      cctx.fillText(tick.toFixed(1), padL - 4, gy);
+    }
+
+    let vec = proj.lastResult?.rawVector;
+    if (!Array.isArray(vec) || vec.length !== proj.outputCount) {
+      const curIn = inputField.value.trim();
+      const iv = encodeTextToVector(curIn || 'hi', proj.inputCount, { isTarget: false }).vector;
+      vec = roundVec(proj.network.forward(iv).output, 3);
+    }
+
+    let expectedVec = proj.lastResult?.expectedVector;
+    if (!Array.isArray(expectedVec) || expectedVec.length !== proj.outputCount) {
+      const expTxt = expectedOutputField.value.trim();
+      if (expTxt) {
+        expectedVec = roundVec(
+          encodeTextToVector(expTxt, proj.outputCount, { isTarget: true }).vector,
+          3
+        );
+      } else {
+        expectedVec = null;
+      }
+    }
+
+    const k = Math.max(1, vec.length);
+    const slotW = plotW / k;
+    const barW = Math.max(3, Math.min(34, slotW * 0.62));
+
+    for (let i = 0; i < k; i++) {
+      const val = Math.max(0, Math.min(1, Number(vec[i]) || 0));
+      const barH = Math.max(2, val * plotH);
+      const bx = padL + i * slotW + (slotW - barW) / 2;
+      const by = padT + plotH - barH;
+
+      const grad = cctx.createLinearGradient(0, by, 0, padT + plotH);
+      grad.addColorStop(0, 'rgba(10, 132, 255, 0.92)');
+      grad.addColorStop(1, 'rgba(10, 132, 255, 0.28)');
+      cctx.fillStyle = grad;
+      cctx.fillRect(bx, by, barW, barH);
+
+      cctx.fillStyle = '#5ac8fa';
+      cctx.fillRect(bx, by, barW, Math.min(2, barH));
+
+      if (expectedVec) {
+        const tv = Math.max(0, Math.min(1, Number(expectedVec[i]) || 0));
+        const ty = padT + plotH * (1 - tv);
+        cctx.strokeStyle = '#30d158';
+        cctx.lineWidth = 2;
+        cctx.beginPath();
+        cctx.moveTo(bx - 2, ty);
+        cctx.lineTo(bx + barW + 2, ty);
+        cctx.stroke();
+      }
+
+      if (k <= 10) {
+        cctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        cctx.textAlign = 'center';
+        cctx.textBaseline = 'bottom';
+        cctx.fillText(val.toFixed(2), bx + barW / 2, Math.max(padT + 9, by - 2));
+
+        cctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        cctx.textBaseline = 'top';
+        cctx.fillText(`O${i + 1}`, bx + barW / 2, padT + plotH + 5);
+      }
+    }
+
+    if (k > 10) {
+      cctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+      cctx.textAlign = 'left';
+      cctx.textBaseline = 'top';
+      cctx.fillText('O1', padL, padT + plotH + 5);
+      cctx.textAlign = 'right';
+      cctx.fillText(`O${k}`, padL + plotW, padT + plotH + 5);
+    }
+
+    if (proj.validationReport && proj.validationReport.total > 0) {
+      const vp = Math.round((proj.validationReport.passed / proj.validationReport.total) * 100);
+      chartMetaBadge.textContent = `${vp}% Acc · ${k} Out`;
+    } else {
+      chartMetaBadge.textContent = `${k} Output${k > 1 ? 's' : ''}`;
+    }
+
+    const predLabel = proj.lastResult?.predictedLabel || 'Model Ready';
+    const items = [{ color: '#0a84ff', label: `Model: ${predLabel}` }];
+    if (expectedVec) {
+      items.push({ color: '#30d158', label: 'Expected Target' });
+    }
+    setChartLegend(items);
+  }
+
+  function scrollSidebarDownToDataset() {
+    requestAnimationFrame(() => {
+      const targetTop = Math.max(0, datasetSummaryEl.offsetTop - 12);
+      sidebarInnerEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+    });
+  }
+
+  function scrollToTestingArea() {
+    requestAnimationFrame(() => {
+      testingAreaEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
+  function getProjectExportMeta(proj) {
+    let pairs = [];
+    if (proj.encodedPairsCache && proj.encodedPairsCache.pairs) {
+      pairs = proj.encodedPairsCache.pairs;
+    } else if (proj.uploadedSamples.length > 0) {
+      pairs = proj.uploadedSamples;
+    } else {
+      pairs = gatherManualAndSessionPairs(proj);
+    }
+    return {
+      projectName: proj.name,
+      projectType: proj.projectType,
+      bits: proj.precisionBits || 16,
+      trainedPairs: pairs,
+    };
+  }
+
+  function renderProjectSizePanel(proj) {
+    if (!proj || !proj.network || isChatbotProject(proj)) {
+      projectSizePanel.hidden = true;
+      if (proj && isChatbotProject(proj)) {
+        updateDownloadButton(proj);
+      }
+      return;
+    }
+
+    projectSizePanel.hidden = false;
+    const stats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    const delta = proj.lastSizeDelta;
+
+    const fmtSigned = (n) => (n > 0 ? `+${n}` : `${n}`);
+    const fmtSignedBytes = (b) => {
+      if (b === 0) return '0 B';
+      return `${b > 0 ? '+' : '-'}${formatByteSize(Math.abs(b))}`;
+    };
+
+    sizeNeuronsVal.textContent =
+      delta && delta.dNeurons ? `${stats.neurons} (${fmtSigned(delta.dNeurons)})` : String(stats.neurons);
+    sizeBiasesVal.textContent =
+      delta && delta.dBiases ? `${stats.biases} (${fmtSigned(delta.dBiases)})` : String(stats.biases);
+    sizeWeightsVal.textContent =
+      delta && delta.dWeights ? `${stats.weights} (${fmtSigned(delta.dWeights)})` : String(stats.weights);
+
+    precisionBitsSelect.value = String(stats.bits);
+    sizeRawVal.textContent = formatByteSize(stats.rawBytes);
+    sizeDownloadVal.textContent = formatByteSize(stats.downloadBytes);
+
+    // 20 MB Cap Bar
+    sizeCapText.textContent = `${formatByteSize(stats.downloadBytes)} / 20.00 MB`;
+    const pct = Math.max(0.5, stats.usagePercent);
+    sizeCapBar.style.width = `${pct.toFixed(2)}%`;
+    sizeCapBar.className = `progress-fill${
+      stats.usagePercent >= 92 ? ' limit' : stats.usagePercent >= 75 ? ' warn' : ''
+    }`;
+
+    if (delta && (delta.dRawBytes !== 0 || delta.dDownloadBytes !== 0 || delta.dNeurons !== 0)) {
+      const byteChange = delta.dDownloadBytes !== 0 ? delta.dDownloadBytes : delta.dRawBytes;
+      sizeCostBadge.hidden = false;
+      sizeCostBadge.className = `cost-badge ${byteChange >= 0 ? 'cost-up' : 'cost-down'}`;
+      sizeCostBadge.textContent = fmtSignedBytes(byteChange);
+      sizeCostNote.classList.add('has-delta');
+
+      if (delta.kind === 'precision') {
+        sizeCostNote.textContent = `${stats.bits}-bit (${stats.decimals} dec): ${fmtSignedBytes(delta.dRawBytes)} raw · ${fmtSignedBytes(delta.dDownloadBytes)} download`;
+      } else {
+        sizeCostNote.textContent = `Cost: ${fmtSigned(delta.dNeurons)} neurons, ${fmtSigned(delta.dBiases)} biases, ${fmtSigned(delta.dWeights)} weights · ${fmtSignedBytes(delta.dRawBytes)} raw · ${fmtSignedBytes(delta.dDownloadBytes)} file`;
+      }
+    } else {
+      sizeCostBadge.hidden = true;
+      sizeCostNote.classList.remove('has-delta');
+      sizeCostNote.textContent = `${stats.totalParams} params (${stats.weights} weights + ${stats.biases} biases)`;
+    }
+
+    precisionTiersList.innerHTML = '';
+    for (const tier of stats.perTier) {
+      const row = document.createElement('div');
+      row.className = `tier-row${tier.bits === stats.bits ? ' active' : ''}`;
+      const left = document.createElement('span');
+      left.textContent = `${tier.bits}-bit (${tier.decimals}d)`;
+      const right = document.createElement('span');
+      right.textContent = `${formatByteSize(tier.rawBytes)} · ${formatByteSize(tier.downloadBytes)}`;
+      row.appendChild(left);
+      row.appendChild(right);
+      precisionTiersList.appendChild(row);
+    }
+
+    updateDownloadButton(proj, stats.downloadBytes);
+  }
+
+  function updateDownloadButton(proj, downloadBytesOverride = null) {
+    if (!proj || !proj.hasTrained) {
+      downloadModelBtn.hidden = true;
+      return;
+    }
+    downloadModelBtn.hidden = false;
+    if (isChatbotProject(proj)) {
+      const cbStats = estimateChatbotStorageStats(
+        proj.chatbotModel,
+        proj.chatbotSegments?.length || 0
+      );
+      downloadModelBtn.textContent = `Download Chatbot (${formatByteSize(cbStats.estimatedBytes)})`;
+      return;
+    }
+    const bytes =
+      downloadBytesOverride !== null
+        ? downloadBytesOverride
+        : computeNetworkStorageStats(proj.network, proj.precisionBits, getProjectExportMeta(proj))
+            .downloadBytes;
+    downloadModelBtn.textContent = `Download Model (${formatByteSize(bytes)})`;
+  }
+
+  function updateResumeButtonsUI(proj) {
+    const isRunningNN = Boolean(state.anim && state.anim.type === 'train');
+    const isRunningCB = Boolean(state.anim && state.anim.type === 'chatbot_train');
+    const isRunningTrain = isRunningNN || isRunningCB;
+    const isPaused = Boolean(proj && proj.trainingStatus === 'paused' && !state.anim);
+    const showBtn = isRunningTrain || isPaused;
+
+    if (resumeBtn) resumeBtn.hidden = !showBtn || isChatbotProject(proj);
+    if (cbResumeBtn) cbResumeBtn.hidden = !showBtn || !isChatbotProject(proj);
+    topResumeBtn.hidden = !showBtn;
+
+    if (isRunningTrain) {
+      const done = isRunningCB
+        ? state.anim.syncedCompleted ?? 0
+        : state.anim.syncedCompleted ?? state.anim.qIdx ?? 0;
+      const tot = isRunningCB
+        ? state.anim.totalGlobalSteps || 0
+        : state.anim.queue?.length || 0;
+      if (resumeBtn) {
+        resumeBtn.disabled = false;
+        resumeBtn.textContent = tot > 0 ? `Pause (${done}/${tot})` : 'Pause';
+      }
+      if (cbResumeBtn) {
+        cbResumeBtn.disabled = false;
+        cbResumeBtn.textContent = tot > 0 ? `Pause (${done}/${tot})` : 'Pause';
+      }
+      topResumeBtn.disabled = false;
+      topResumeBtn.textContent = tot > 0 ? `Pause (${done}/${tot})` : 'Pause Training';
+      return;
+    }
+
+    if (isPaused && proj.trainingProgress) {
+      const done = proj.trainingProgress.processedCount ?? proj.trainingProgress.qIdx ?? 0;
+      const tot = proj.trainingProgress.total || 0;
+      const label = tot > 0 ? `Resume (${done}/${tot})` : 'Resume';
+      if (resumeBtn) resumeBtn.textContent = label;
+      if (cbResumeBtn) cbResumeBtn.textContent = label;
+      topResumeBtn.textContent = tot > 0 ? `Resume (${done}/${tot})` : 'Resume Training';
+      if (isChatbotProject(proj)) {
+        updateChatbotProgressUI(done, tot);
+      } else {
+        updateSyncedCompletionUI(done, tot);
+      }
+    } else if (!state.anim) {
+      if (proj && isChatbotProject(proj)) {
+        const segLen = proj.chatbotSegments?.length || 0;
+        updateChatbotProgressUI(proj.trainingStatus === 'completed' ? segLen : 0, segLen);
+      } else if (proj && proj.trainingStatus === 'completed' && proj.uploadedSamples.length > 0) {
+        updateSyncedCompletionUI(proj.uploadedSamples.length, proj.uploadedSamples.length);
+      } else {
+        updateSyncedCompletionUI(0, 0);
+      }
+    }
+  }
+
+  function updateNumbersPreview() {
+    const proj = getActiveProject();
+    if (!proj) return;
+    proj.inputValue = inputField.value;
+    proj.expectedOutputValue = expectedOutputField.value;
+
+    const inInfo = encodeTextToVector(inputField.value, proj.inputCount, { isTarget: false });
+    const outInfo = encodeTextToVector(expectedOutputField.value, proj.outputCount, { isTarget: true });
+
+    const fmtNums = (arr) => `[${arr.map((v) => Number(v).toFixed(3)).join(', ')}]`;
+    const fmtToks = (toks) => (toks.length ? `[${toks.map((t) => `"${t}"`).join(', ')}]` : '[]');
+
+    inputTokensCode.textContent = fmtToks(inInfo.tokens);
+    inputNumbersCode.textContent = fmtNums(inInfo.vector);
+    outputTokensCode.textContent = fmtToks(outInfo.tokens);
+    outputNumbersCode.textContent = fmtNums(outInfo.vector);
+  }
+
+  function syncUIFromProject(proj) {
+    const hasProj = Boolean(proj);
+    emptyProjectsOverlay.hidden = hasProj;
+
+    inputNeuronsEl.disabled = !hasProj;
+    hiddenLayersEl.disabled = !hasProj;
+    outputNeuronsEl.disabled = !hasProj;
+    newModelBtn.disabled = !hasProj;
+    startBtn.disabled = !hasProj;
+    testBtn.disabled = !hasProj;
+    sizeLimitAlert.hidden = true;
+
+    if (!proj) {
+      document.body.classList.remove('mode-chatbot');
+      if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Uploaded JSON Files';
+      hiddenLayersInputsEl.innerHTML = '';
+      activeProjectBadgeEl.textContent = 'No Project';
+      imageInputSectionEl.hidden = true;
+      datasetSummaryEl.hidden = true;
+      validationOptionsPanel.hidden = true;
+      validationResultsBox.hidden = true;
+      validationScoreBadge.hidden = true;
+      predictionPanel.hidden = true;
+      if (outputChartPanel) outputChartPanel.hidden = true;
+      updateSegmentDashboardUI(null);
+      renderProjectSizePanel(null);
+      updateDownloadButton(null);
+      updateResumeButtonsUI(null);
+      renderSavedFilesLibrary();
+      renderProjectsList();
+      updateWeightsPersistenceUI(null);
+      drawNetwork();
+      return;
+    }
+
+    if (isChatbotProject(proj)) {
+      document.body.classList.add('mode-chatbot');
+      if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Saved Text & JSON Files';
+      activeProjectBadgeEl.textContent = 'Token Chatbot';
+      renderChatbotDashboardUI(proj);
+      renderChatbotSidebarUI(proj);
+      renderChatbotChatLog(proj);
+      updateDownloadButton(proj);
+      updateResumeButtonsUI(proj);
+      renderSavedFilesLibrary();
+      renderProjectsList();
+      updateWeightsPersistenceUI(proj);
+      resizeChatbotCanvas();
+      drawChatbotCanvas(undefined, true);
+      requestAnimationFrame(() => resizeCanvas());
+      return;
+    }
+
+    document.body.classList.remove('mode-chatbot');
+    if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Uploaded JSON Files';
+
+    inputNeuronsEl.value = String(proj.inputCount);
+    hiddenLayersEl.value = String(proj.hiddenLayerCount);
+    outputNeuronsEl.value = String(proj.outputCount);
+    renderHiddenLayerInputs(proj);
+
+    const spec = NETWORK_TYPE_SPECS[proj.projectType] || NETWORK_TYPE_SPECS.text;
+    activeProjectBadgeEl.textContent = spec.label;
+    imageInputSectionEl.hidden = proj.projectType !== 'image' && proj.projectType !== 'image-compress';
+    imagePreviewCanvas.hidden = true;
+    if (imageReconstructedCanvas) imageReconstructedCanvas.hidden = true;
+    imageStatusEl.textContent =
+      proj.projectType === 'image-compress'
+        ? 'Upload an image to encode, compress via bottleneck, and reconstruct'
+        : 'Upload an image to convert pixels into input numbers';
+
+    validationSplitSelect.value = proj.validationSplit || 'all';
+    validationToleranceSelect.value = proj.tolerance || 'standard';
+    autoTestCheckbox.checked = proj.autoTestAfterTraining !== false;
+
+    inputField.value = proj.inputValue || '';
+    expectedOutputField.value = proj.expectedOutputValue || '';
+
+    if (proj.uploadedFileName && proj.uploadedSamples.length > 0) {
+      fileStatusEl.textContent = `${proj.uploadedFileName} (${proj.uploadedSamples.length} questions, saved)`;
+      clearFileBtn.hidden = false;
+    } else if (proj.uploadedFileName) {
+      fileStatusEl.textContent = proj.uploadedFileName;
+      clearFileBtn.hidden = false;
+    } else {
+      fileStatusEl.textContent = 'No file loaded';
+      clearFileBtn.hidden = true;
+    }
+
+    const pausedIdx =
+      proj.trainingStatus === 'paused' && proj.trainingProgress
+        ? proj.trainingProgress.qIdx ?? -1
+        : -1;
+
+    renderDatasetSummary(proj, {
+      pausedIdx,
+      doneTrainBefore: pausedIdx >= 0 ? pausedIdx : -1,
+      forceRebuild: true,
+    });
+    renderValidationReport(proj);
+    updateNumbersPreview();
+    renderProjectSizePanel(proj);
+    updateSegmentDashboardUI(proj);
+    updateWeightsPersistenceUI(proj);
+    updateResumeButtonsUI(proj);
+    renderSavedFilesLibrary();
+    renderProjectsList();
+
+    if (proj.trainingStatus === 'paused' && proj.trainingProgress) {
+      const p = proj.trainingProgress;
+      const done = p.processedCount ?? p.qIdx ?? 0;
+      showPredictionResult(
+        {
+          modeLabel: 'Training Paused',
+          predictedLabel: `Stopped at Question #${done + 1} / ${p.total}`,
+          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+          hasExpected: false,
+          isCorrect: null,
+          note: 'Press yellow Resume to continue',
+        },
+        false
+      );
+    } else if (proj.lastResult) {
+      showPredictionResult(proj.lastResult, false);
+    } else {
+      predictionPanel.hidden = true;
+    }
+
+    renderSidebarOutputChart(proj);
+    computeLayout();
+    drawNetwork(undefined, true);
+    requestAnimationFrame(() => resizeCanvas());
+  }
+
+  /** Updates Chatbot progress bars cleanly in Left Dashboard. */
+  function updateChatbotProgressUI(completed, total) {
+    if (!cbSyncPct || !cbSyncBar) return;
+    if (!total || total <= 0) {
+      cbSyncPct.textContent = '0%';
+      cbSyncBar.style.width = '0%';
+      return;
+    }
+    const clamped = Math.min(total, Math.max(0, completed));
+    const pct = Math.round((clamped / total) * 100);
+    cbSyncPct.textContent = `${clamped} / ${total} (${pct}%)`;
+    cbSyncBar.style.width = `${pct}%`;
+  }
+
+  /** Extracts & renders Context Window and Token counts in Dashboard & Post-Training Summary Box. */
+  function renderChatbotContextAndTokensUI(proj) {
+    if (!proj || !isChatbotProject(proj)) return null;
+    const m = proj.chatbotModel || new TokenChatbotModel();
+    const summary = m.getModelSummary(proj.chatbotSegments);
+    const windowTag =
+      summary.progressive && summary.contextWindow > 1
+        ? `${summary.contextWindow} words (Cycles 1→${summary.contextWindow})`
+        : `${summary.contextWindow} ${summary.contextWindow === 1 ? 'word' : 'words'} fixed`;
+    const corpusCount = summary.segmentTokenCount;
+
+    if (cbContextWindowVal) cbContextWindowVal.textContent = windowTag;
+    if (cbTotalTokensVal) {
+      cbTotalTokensVal.textContent = `${summary.vocabTokens} vocab · ${corpusCount} corpus`;
+    }
+
+    if (cbTrainedSummaryBox) {
+      const showBox = Boolean(proj.hasTrained || summary.totalChecks > 0 || summary.totalTransitions > 0);
+      cbTrainedSummaryBox.hidden = !showBox;
+      if (showBox) {
+        if (cbSummaryWindowBadge) {
+          cbSummaryWindowBadge.textContent =
+            summary.progressive && summary.contextWindow > 1
+              ? `${summary.contextWindow}-Word Window (1→${summary.contextWindow})`
+              : `${summary.contextWindow}-Word Window`;
+        }
+        if (cbTrainedSummaryMain) {
+          cbTrainedSummaryMain.textContent =
+            `Context: ${summary.contextWindow} prev words · ${corpusCount} total tokens (${summary.vocabTokens} vocab)`;
+        }
+        if (cbTrainedSummaryDetails) {
+          const orderParts = [];
+          for (let o = 1; o <= summary.contextWindow; o++) {
+            const st = summary.perOrder[o];
+            if (st && (st.transitions > 0 || st.checks > 0)) {
+              orderParts.push(`${o}G: ${st.transitions} (${st.accuracyPct}%)`);
+            }
+          }
+          cbTrainedSummaryDetails.textContent =
+            `Output up to ${summary.maxReplyTokens} tokens/reply · Learned Links: ${summary.totalTransitions}` +
+            (orderParts.length > 0 ? ` · ${orderParts.join(' | ')}` : '');
+        }
+      }
+    }
+    return summary;
+  }
+
+  /** Renders Left Dashboard metrics for active Token-Based Chatbot project. */
+  function renderChatbotDashboardUI(proj, liveStatus = null) {
+    if (!proj || !isChatbotProject(proj)) return;
+    const m = proj.chatbotModel || new TokenChatbotModel();
+    const segCount = proj.chatbotSegments?.length || 0;
+    const stats = estimateChatbotStorageStats(m, segCount);
+    const acc = m.getAccuracyPct();
+
+    if (chatbotTopSummary) {
+      chatbotTopSummary.textContent = `Token Chatbot · ${proj.name} · ${m.maxOrder}-Word Window · ${m.vocabCount} vocab tokens`;
+    }
+    renderChatbotContextAndTokensUI(proj);
+    if (cbAccBadge) {
+      cbAccBadge.textContent = `${acc}% Acc`;
+      cbAccBadge.className = `segment-badge ${acc >= 75 ? 'good' : ''}`;
+    }
+    if (cbVocabVal) cbVocabVal.textContent = String(m.vocabCount);
+    if (cbSegmentsVal) cbSegmentsVal.textContent = String(segCount);
+    if (cbPenaltiesVal) cbPenaltiesVal.textContent = String(m.penaltyCount);
+    if (cbTransitionsVal) cbTransitionsVal.textContent = String(stats.transitions);
+    if (cbChecksVal) cbChecksVal.textContent = `${m.correctCount} / ${m.totalChecks}`;
+    if (cbCapText) cbCapText.textContent = `${formatByteSize(stats.estimatedBytes)} / 20.00 MB`;
+    if (cbCapBar) {
+      cbCapBar.style.width = `${Math.max(0.5, stats.usagePercent).toFixed(2)}%`;
+      cbCapBar.className = `progress-fill${
+        stats.usagePercent >= 92 ? ' limit' : stats.usagePercent >= 75 ? ' warn' : ''
+      }`;
+    }
+    if (cbLiveStatus) {
+      const plan = resolveNgramCyclePlan(proj.chatbotOrderMode || proj.chatbotOrder || 'all5', proj.chatbotProgressive);
+      const cycleDesc = plan.progressive && plan.maxOrder > 1
+        ? `Cycles 1→${plan.maxOrder} Progressive`
+        : `${plan.maxOrder}-Gram Fixed`;
+      cbLiveStatus.textContent =
+        liveStatus ||
+        (m.totalChecks > 0
+          ? `${cycleDesc} · ${m.penaltyCount} penalized & fixed`
+          : `Ready (${cycleDesc}) · upload or paste raw text`);
+    }
+    updateDownloadButton(proj);
+  }
+
+  /** Renders windowed upward-rolling segment cards in the Chatbot sidebar. */
+  function renderChatbotSegmentsWindow(proj, options = {}) {
+    if (!cbSegmentsSummaryEl || !cbSegmentsTrackEl || !cbSegmentsListEl) return;
+    const {
+      activeSegIdx = -1,
+      doneBefore = -1,
+      rolling = false,
+      rollingFocusIdx = -1,
+      penalizedSet = null,
+      forceRebuild = false,
+    } = options;
+
+    const segs = proj?.chatbotSegments || [];
+    if (segs.length === 0) {
+      cbSegmentsSummaryEl.hidden = true;
+      cbSegmentsTrackEl.innerHTML = '';
+      state.chatbotRenderedWindow = null;
+      return;
+    }
+
+    cbSegmentsSummaryEl.hidden = false;
+    const totalWords = segs.reduce((s, x) => s + (x.tokens?.length || 0), 0);
+    if (cbCountSegmentsEl) cbCountSegmentsEl.textContent = String(segs.length);
+    if (cbCountWordsEl) cbCountWordsEl.textContent = String(totalWords);
+    if (cbCountAccEl) cbCountAccEl.textContent = `${proj.chatbotModel?.getAccuracyPct() ?? 0}%`;
+    if (cbTokensNoteEl) {
+      cbTokensNoteEl.textContent = `${segs.length} divided segments (${proj.chatbotSegmentMode || 'sentences'})`;
+    }
+
+    const focusIdx = rollingFocusIdx >= 0 ? rollingFocusIdx : activeSegIdx >= 0 ? activeSegIdx : 0;
+    const half = Math.floor(DATASET_WINDOW_SIZE / 2);
+    let winStart = Math.max(0, focusIdx - half);
+    let winEnd = Math.min(segs.length, winStart + DATASET_WINDOW_SIZE);
+    if (winEnd - winStart < DATASET_WINDOW_SIZE) {
+      winStart = Math.max(0, winEnd - DATASET_WINDOW_SIZE);
+    }
+
+    const prevWin = state.chatbotRenderedWindow;
+    const needRebuild =
+      forceRebuild ||
+      !prevWin ||
+      prevWin.projId !== proj.id ||
+      prevWin.winStart !== winStart ||
+      prevWin.winEnd !== winEnd ||
+      prevWin.totalLen !== segs.length;
+
+    if (needRebuild) {
+      cbSegmentsTrackEl.innerHTML = '';
+      cbSegmentsTrackEl.style.transform = 'translateY(0px)';
+
+      for (let i = winStart; i < winEnd; i++) {
+        const seg = segs[i];
+        const card = document.createElement('div');
+        card.className = 'dataset-item-card';
+        card.dataset.segIdx = String(i);
+
+        const head = document.createElement('div');
+        head.className = 'dataset-item-head';
+        const num = document.createElement('span');
+        num.textContent = `Segment #${i + 1}`;
+        const st = document.createElement('span');
+        st.className = 'seg-item-status';
+        head.appendChild(num);
+        head.appendChild(st);
+
+        const body = document.createElement('div');
+        body.className = 'dataset-item-line';
+        body.textContent = seg.text;
+
+        const tokLine = document.createElement('div');
+        tokLine.className = 'dataset-tokens';
+        tokLine.textContent = `${seg.tokens.length} words`;
+
+        card.appendChild(head);
+        card.appendChild(body);
+        card.appendChild(tokLine);
+        cbSegmentsTrackEl.appendChild(card);
+      }
+
+      state.chatbotRenderedWindow = { projId: proj.id, winStart, winEnd, totalLen: segs.length };
+    }
+
+    const cards = cbSegmentsTrackEl.children;
+    for (let k = 0; k < cards.length; k++) {
+      const idx = winStart + k;
+      const card = cards[k];
+      const stEl = card.querySelector('.seg-item-status');
+      card.classList.remove('active-item', 'done-item', 'paused-item');
+      stEl.classList.remove('hit', 'penalized');
+
+      if (idx === activeSegIdx) {
+        card.classList.add('active-item');
+        stEl.textContent = 'Training...';
+      } else if (doneBefore >= 0 && idx < doneBefore) {
+        card.classList.add('done-item');
+        if (penalizedSet && penalizedSet.has(idx)) {
+          stEl.classList.add('penalized');
+          stEl.textContent = 'Penalized & Fixed';
+        } else {
+          stEl.classList.add('hit');
+          stEl.textContent = 'Trained ✓';
+        }
+      } else {
+        stEl.textContent = 'Queued';
+      }
+    }
+
+    if (rolling && rollingFocusIdx >= winStart && rollingFocusIdx < winEnd) {
+      const localIdx = rollingFocusIdx - winStart;
+      const targetCard = cbSegmentsTrackEl.children[localIdx];
+      if (targetCard) {
+        const listH = cbSegmentsListEl.clientHeight || 168;
+        const maxShift = Math.max(0, cbSegmentsTrackEl.scrollHeight - listH);
+        const offset = Math.min(maxShift, Math.max(0, targetCard.offsetTop - 8));
+        cbSegmentsTrackEl.style.transform = `translateY(-${offset}px)`;
+      }
+    } else if (!rolling) {
+      cbSegmentsTrackEl.style.transform = 'translateY(0px)';
+    }
+  }
+
+  /** Renders the "Me & Background" word-prediction stream below the main Chatbot canvas. */
+  function renderChatbotChatLog(proj) {
+    if (!chatbotChatLogEl) return;
+    chatbotChatLogEl.innerHTML = '';
+    const logs = proj?.chatbotChatLog || [];
+    if (logs.length === 0) {
+      const note = document.createElement('div');
+      note.className = 'muted-note';
+      note.textContent =
+        'Upload or paste raw text, train segments, then enter a sentence as "Me" to see live next-word prediction.';
+      chatbotChatLogEl.appendChild(note);
+      return;
+    }
+
+    for (const msg of logs.slice(-24)) {
+      const row = document.createElement('div');
+      row.className = `chat-msg-row ${msg.role}`;
+
+      const pill = document.createElement('span');
+      pill.className = `chat-role-pill ${msg.role}`;
+      pill.textContent =
+        msg.role === 'me' ? 'Me' : msg.role === 'penalty' ? 'Penalty' : 'Background';
+
+      const body = document.createElement('div');
+      body.className = 'chat-msg-body';
+      body.textContent = msg.text;
+
+      row.appendChild(pill);
+      row.appendChild(body);
+      chatbotChatLogEl.appendChild(row);
+    }
+    chatbotChatLogEl.scrollTop = chatbotChatLogEl.scrollHeight;
+  }
+
+  /** Syncs right Chatbot Sidebar fields & dropdowns to active Chatbot project. */
+  function renderChatbotSidebarUI(proj) {
+    if (!proj || !isChatbotProject(proj)) return;
+    if (cbFileStatusEl) {
+      const segs = proj.chatbotSegments?.length || 0;
+      cbFileStatusEl.textContent = proj.uploadedFileName
+        ? `${proj.uploadedFileName} (${segs} segments)`
+        : segs > 0
+          ? `Raw text (${segs} segments)`
+          : 'No raw text loaded';
+    }
+    if (cbClearFileBtn) {
+      cbClearFileBtn.hidden = !proj.uploadedFileName && !(proj.chatbotSegments?.length > 0);
+    }
+    if (cbRawTextInput && document.activeElement !== cbRawTextInput) {
+      cbRawTextInput.value = (proj.chatbotRawText || '').slice(0, 12000);
+    }
+    if (cbSegmentModeSelect) cbSegmentModeSelect.value = proj.chatbotSegmentMode || 'sentences';
+    if (cbContextOrderSelect) {
+      cbContextOrderSelect.value = String(proj.chatbotOrderMode || proj.chatbotOrder || 'all5');
+    }
+    if (cbProgressiveCyclesCheckbox) {
+      cbProgressiveCyclesCheckbox.checked = proj.chatbotProgressive !== false;
+      cbProgressiveCyclesCheckbox.disabled =
+        Boolean(state.anim) || proj.chatbotOrderMode === 'all5' || Number(proj.chatbotOrder) === 1;
+    }
+    if (cbPenaltyRuleSelect) cbPenaltyRuleSelect.value = proj.chatbotPenaltyRule || 'standard';
+    if (cbEpochsSelect) cbEpochsSelect.value = String(proj.chatbotPasses || 2);
+    if (cbChatInput && document.activeElement !== cbChatInput) {
+      cbChatInput.value = proj.inputValue || '';
+    }
+
+    renderChatbotSegmentsWindow(proj, { forceRebuild: true });
+    renderChatbotContextAndTokensUI(proj);
+
+    if (proj.lastResult && cbPredBox) {
+      cbPredBox.hidden = false;
+      cbPredMode.textContent = proj.lastResult.modeLabel || 'Next Word';
+      cbPredText.textContent = proj.lastResult.predictedLabel || '';
+      cbPredCandidates.textContent = proj.lastResult.note || '';
+      if (proj.lastResult.hasExpected && proj.lastResult.isCorrect !== null) {
+        cbPredBadge.hidden = false;
+        cbPredBadge.className = `status-badge ${proj.lastResult.isCorrect ? 'correct' : 'incorrect'}`;
+        cbPredBadge.textContent = proj.lastResult.isCorrect ? 'Right Word' : 'Penalized';
+      } else {
+        cbPredBadge.hidden = true;
+      }
+    } else if (cbPredBox) {
+      cbPredBox.hidden = true;
+    }
+  }
+
+  function resizeChatbotCanvas() {
+    if (!chatbotCanvas) return;
+    const wrap = chatbotCanvas.parentElement;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    animEngine.resize('chatbot', rect.width, rect.height);
+  }
+
+  /** Renders or syncs Word Animation to the dedicated Animation CPU Core. */
+  function drawChatbotCanvas(now, forceSync = false) {
+    animEngine.syncChatbot(getActiveProject(), now, forceSync);
+  }
+
+  function switchProject(projectId) {
+    const found = state.projects.find((p) => p.id === projectId);
+    if (!found) return;
+    state.activeProjectId = found.id;
+    persistAppMeta();
+    syncUIFromProject(found);
+  }
+
+  function rebuildActiveNetwork() {
+    const proj = getActiveProject();
+    if (!proj) return;
+    const prevStats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    const sizes = getLayerSizes(proj);
+    proj.network = new NeuralNetwork(sizes, proj.precisionBits);
+    proj.encodedPairsCache = null;
+    proj.sessionPairs = [];
+    proj.hasTrained = false;
+    proj.trainingStatus = 'idle';
+    proj.trainingProgress = null;
+    proj.validationReport = null;
+    proj.inTestingArea = false;
+    proj.lastResult = null;
+    proj.epochHistory = [];
+    proj.autoAdjustSummary = null;
+    proj.learnedMemoryPairs = [];
+    state.anim = null;
+    state.renderRevision += 1;
+
+    const nextStats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    proj.lastSizeDelta = {
+      kind: 'architecture',
+      dNeurons: nextStats.neurons - prevStats.neurons,
+      dBiases: nextStats.biases - prevStats.biases,
+      dWeights: nextStats.weights - prevStats.weights,
+      dRawBytes: nextStats.rawBytes - prevStats.rawBytes,
+      dDownloadBytes: nextStats.downloadBytes - prevStats.downloadBytes,
+    };
+
+    setActionButtonsDisabled(false);
+    predictionPanel.hidden = true;
+    renderValidationReport(proj);
+    renderProjectSizePanel(proj);
+    updateSegmentDashboardUI(proj);
+    renderSidebarOutputChart(proj);
+    updateResumeButtonsUI(proj);
+    renderProjectsList();
+    updateNumbersPreview();
+    computeLayout();
+    drawNetwork();
+    persistProject(proj, true);
+  }
+
+  function resizeCanvas() {
+    const active = getActiveProject();
+    if (isChatbotProject(active)) {
+      resizeChatbotCanvas();
+      drawChatbotCanvas(undefined, true);
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width));
+    const height = Math.max(1, Math.round(rect.height));
+
+    animEngine.resize('nn', width, height);
+    computeLayout(width, height);
+    drawNetwork(undefined, true);
+  }
+
+  function computeLayout(widthOverride, heightOverride) {
+    const proj = getActiveProject();
+    if (!proj || !proj.network) return;
+    const rect = stage.getBoundingClientRect();
+    const width = widthOverride || Math.max(1, rect.width);
+    const height = heightOverride || Math.max(1, rect.height);
+    const sizes = proj.network.layerSizes;
+    const numLayers = sizes.length;
+    const maxNeurons = Math.max(...sizes);
+
+    const padX = Math.max(56, Math.min(130, width * 0.12));
+    const padY = Math.max(46, Math.min(84, height * 0.11));
+    const usableW = Math.max(120, width - padX * 2);
+    const usableH = Math.max(120, height - padY * 2);
+
+    const maxRadiusByHeight = usableH / Math.max(1, maxNeurons * 2.8);
+    const maxRadiusByWidth = usableW / Math.max(1, (numLayers - 1) * 5.2);
+    const radius = Math.max(3, Math.min(24, maxRadiusByHeight, maxRadiusByWidth));
+
+    const nodes = [];
+    for (let l = 0; l < numLayers; l++) {
+      const count = sizes[l];
+      const x = numLayers === 1 ? width / 2 : padX + (usableW * l) / (numLayers - 1);
+      const layerNodes = [];
+      const spanH =
+        count === 1
+          ? 0
+          : Math.min(usableH, (count - 1) * Math.max(radius * 3.1, usableH / Math.max(1, count)));
+      const startY = height / 2 - spanH / 2;
+
+      for (let i = 0; i < count; i++) {
+        const y = count === 1 ? height / 2 : startY + (spanH * i) / (count - 1);
+        let color = COLORS.hidden;
+        if (l === 0) color = COLORS.input;
+        else if (l === numLayers - 1) color = COLORS.output;
+
+        layerNodes.push({ layer: l, index: i, x, y, color });
+      }
+      nodes.push(layerNodes);
+    }
+
+    const edges = [];
+    if (numLayers >= 2) {
+      let totalEdgesEst = 0;
+      for (let l = 0; l < numLayers - 1; l++) {
+        totalEdgesEst += nodes[l].length * nodes[l + 1].length;
+      }
+      // Keep rendering silky-smooth even if user builds large topologies near 20 MB cap
+      const maxEdgesToDraw = 1600;
+      const skipStep = totalEdgesEst > maxEdgesToDraw ? Math.ceil(totalEdgesEst / maxEdgesToDraw) : 1;
+      let counter = 0;
+      for (let l = 0; l < numLayers - 1; l++) {
+        const fromLayer = nodes[l];
+        const toLayer = nodes[l + 1];
+        for (let i = 0; i < fromLayer.length; i++) {
+          for (let j = 0; j < toLayer.length; j++) {
+            if (skipStep === 1 || counter % skipStep === 0) {
+              const stagger = 0.25 + (((i * 5 + j * 3) % 7) / 6) * 0.5;
+              edges.push({
+                layer: l,
+                fromIdx: i,
+                toIdx: j,
+                from: fromLayer[i],
+                to: toLayer[j],
+                labelT: stagger,
+              });
+            }
+            counter++;
+          }
+        }
+      }
+    }
+
+    state.layout = { nodes, edges, radius, width, height };
+  }
+
+  function isEdgeHighlighted(edge) {
+    if (!state.hoverNode) return false;
+    const h = state.hoverNode;
+    return (
+      (edge.layer === h.layer && edge.fromIdx === h.index) ||
+      (edge.layer + 1 === h.layer && edge.toIdx === h.index)
+    );
+  }
+
+  // Dedicated Animation CPU Core Sync (HiDPI OffscreenCanvas Worker + Fallback)
+  function drawNetwork(now, forceSync = false) {
+    animEngine.syncNeural(getActiveProject(), now, forceSync);
+  }
+
+  function setActionButtonsDisabled(disabled) {
+    startBtn.disabled = disabled;
+    testBtn.disabled = disabled;
+    const allowPauseClick = Boolean(
+      state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train')
+    );
+    if (resumeBtn) resumeBtn.disabled = disabled && !allowPauseClick;
+    if (cbResumeBtn) cbResumeBtn.disabled = disabled && !allowPauseClick;
+    topResumeBtn.disabled = disabled && !allowPauseClick;
+    if (autoAdjustSegmentBtn) autoAdjustSegmentBtn.disabled = disabled;
+    if (cbTrainBtn) cbTrainBtn.disabled = disabled;
+    if (cbPredictBtn) cbPredictBtn.disabled = disabled;
+    if (cbReplyBtn) cbReplyBtn.disabled = disabled;
+    if (cbPenalizeBtn) cbPenalizeBtn.disabled = disabled;
+    if (cbApplyTextBtn) cbApplyTextBtn.disabled = disabled;
+    if (cbFileUploadInput) cbFileUploadInput.disabled = disabled;
+    if (cbSegmentModeSelect) cbSegmentModeSelect.disabled = disabled;
+    if (cbContextOrderSelect) cbContextOrderSelect.disabled = disabled;
+    if (cbProgressiveCyclesCheckbox) {
+      const activeProj = getActiveProject();
+      cbProgressiveCyclesCheckbox.disabled =
+        disabled ||
+        (activeProj && (activeProj.chatbotOrderMode === 'all5' || Number(activeProj.chatbotOrder) === 1));
+    }
+    if (cbPenaltyRuleSelect) cbPenaltyRuleSelect.disabled = disabled;
+    if (cbEpochsSelect) cbEpochsSelect.disabled = disabled;
+    if (newChatbotBtn) newChatbotBtn.disabled = disabled;
+    if (clearWeightsBtn) clearWeightsBtn.disabled = disabled;
+    if (cbClearWeightsBtn) cbClearWeightsBtn.disabled = disabled;
+    runValidationBtn.disabled = disabled;
+    validationSplitSelect.disabled = disabled;
+    validationToleranceSelect.disabled = disabled;
+    autoTestCheckbox.disabled = disabled;
+    precisionBitsSelect.disabled = disabled;
+    inputNeuronsEl.disabled = disabled;
+    hiddenLayersEl.disabled = disabled;
+    outputNeuronsEl.disabled = disabled;
+    newProjectBtn.disabled = disabled;
+    newModelBtn.disabled = disabled;
+    renderSavedFilesLibrary();
+    renderProjectsList();
+  }
+
+  function gatherManualAndSessionPairs(proj) {
+    const pairs = [];
+    const seen = new Set();
+
+    const addPair = (inRaw, outRaw) => {
+      const iTrim = String(inRaw ?? '').trim();
+      const oTrim = String(outRaw ?? '').trim();
+      if (!iTrim || !oTrim) return;
+      const key = `${iTrim.toLowerCase()}==>${oTrim.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      pairs.push({
+        origIdx: -1,
+        inputRaw: iTrim,
+        outputRaw: oTrim,
+        inputVec: encodeTextToVector(iTrim, proj.inputCount, { isTarget: false }).vector,
+        targetVec: encodeTextToVector(oTrim, proj.outputCount, { isTarget: true }).vector,
+      });
+    };
+
+    for (const s of proj.sessionPairs) addPair(s.inputRaw, s.outputRaw);
+    const manualIn = inputField.value.trim();
+    const manualOut = expectedOutputField.value.trim();
+    if (manualIn && manualOut) addPair(manualIn, manualOut);
+    return pairs;
+  }
+
+  async function ensureEncodedPairsAsync(proj) {
+    let basePairs = [];
+    if (proj.uploadedSamples.length > 0) {
+      const cache = proj.encodedPairsCache;
+      if (
+        cache &&
+        cache.inputCount === proj.inputCount &&
+        cache.outputCount === proj.outputCount &&
+        cache.uploadedLen === proj.uploadedSamples.length
+      ) {
+        basePairs = cache.pairs;
+      } else {
+        const encodeKey = `${proj.inputCount}:${proj.outputCount}:${proj.uploadedSamples.length}`;
+        if (!proj._encodingPromise || proj._encodingKey !== encodeKey) {
+          proj._encodingKey = encodeKey;
+          updateComputePanelUI(
+            `Encoding ${proj.uploadedSamples.length} items on ${computePool.activeWorkerCount} CPU workers...`
+          );
+          proj._encodingPromise = computePool
+            .runShards(
+              'encode_shard',
+              proj.uploadedSamples,
+              (slice, startIdx) => ({
+                items: slice.map((s) => ({ input: s.input, output: s.output })),
+                startIdx,
+                inputCount: proj.inputCount,
+                outputCount: proj.outputCount,
+              })
+            )
+            .then((shards) => {
+              const merged = shards.flat();
+              proj.encodedPairsCache = {
+                inputCount: proj.inputCount,
+                outputCount: proj.outputCount,
+                uploadedLen: proj.uploadedSamples.length,
+                pairs: merged,
+              };
+              updateComputePanelUI();
+              return merged;
+            })
+            .finally(() => {
+              if (proj._encodingKey === encodeKey) {
+                proj._encodingPromise = null;
+              }
+            });
+        }
+        basePairs = await proj._encodingPromise;
+      }
+    }
+
+    const extra = gatherManualAndSessionPairs(proj);
+    if (extra.length === 0) return basePairs;
+    if (basePairs.length === 0) return extra;
+
+    const seen = new Set(
+      basePairs.map((p) => `${p.inputRaw.toLowerCase()}==>${p.outputRaw.toLowerCase()}`)
+    );
+    const combined = basePairs.slice();
+    for (const e of extra) {
+      const k = `${e.inputRaw.toLowerCase()}==>${e.outputRaw.toLowerCase()}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push(e);
+      }
+    }
+    return combined;
+  }
+
+  function drawVectorOnCanvas(targetCanvas, vec, count) {
+    if (!targetCanvas || !Array.isArray(vec) || vec.length === 0) return;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
+    const rows = Math.max(1, Math.ceil(count / cols));
+    targetCanvas.width = cols;
+    targetCanvas.height = rows;
+    const ctx = targetCanvas.getContext('2d');
+    const imgData = ctx.createImageData(cols, rows);
+    for (let i = 0; i < cols * rows; i++) {
+      const val = i < vec.length ? Math.max(0, Math.min(1, Number(vec[i]) || 0)) : 0;
+      const g = Math.round(val * 255);
+      const off = i * 4;
+      imgData.data[off] = g;
+      imgData.data[off + 1] = g;
+      imgData.data[off + 2] = g;
+      imgData.data[off + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    targetCanvas.hidden = false;
+  }
+
+  function showPredictionResult(result, persist = true) {
+    const proj = getActiveProject();
+    if (persist && proj) {
+      proj.lastResult = result;
+    }
+
+    predictionPanel.hidden = false;
+    predModeLabel.textContent = result.modeLabel;
+    predOutputText.textContent = result.predictedLabel;
+    predOutputVector.textContent = result.note
+      ? `Output: [${result.rawVector.join(', ')}] · ${result.note}`
+      : `Output: [${result.rawVector.join(', ')}]`;
+
+    if (proj && proj.projectType === 'image-compress' && imageReconstructedCanvas && Array.isArray(result.rawVector)) {
+      drawVectorOnCanvas(imageReconstructedCanvas, result.rawVector, proj.outputCount);
+    }
+
+    if (result.hasExpected && result.isCorrect !== null) {
+      predStatusBadge.hidden = false;
+      predStatusBadge.className = `status-badge ${result.isCorrect ? 'correct' : 'incorrect'}`;
+      predStatusBadge.textContent = result.isCorrect ? 'Correct Output' : 'Not Correct';
+    } else {
+      predStatusBadge.hidden = true;
+    }
+
+    if (proj) {
+      renderSidebarOutputChart(proj);
+    }
+  }
+
+  function applyActiveQuestionToSidebar(proj, pair, qIdx, total, mode = 'train', extraNote = null) {
+    if (!pair) return;
+    inputField.value = pair.inputRaw;
+    expectedOutputField.value = pair.outputRaw;
+    updateNumbersPreview();
+
+    if (proj.uploadedSamples.length > 0) {
+      const sampleIdx = pair.origIdx >= 0 ? pair.origIdx : qIdx;
+      if (mode === 'validate') {
+        renderDatasetSummary(proj, {
+          doneTrainBefore: proj.uploadedSamples.length,
+          activeTestIdx: sampleIdx,
+          doneTestBefore: sampleIdx,
+          rolling: true,
+          rollingFocusIdx: sampleIdx,
+        });
+      } else {
+        renderDatasetSummary(proj, {
+          activeTrainIdx: sampleIdx,
+          doneTrainBefore: sampleIdx,
+          rolling: true,
+          rollingFocusIdx: sampleIdx,
+        });
+      }
+    }
+
+    const beforeRes = proj.network.forward(pair.inputVec);
+    const rounded = roundVec(beforeRes.output, 3);
+
+    showPredictionResult(
+      {
+        modeLabel:
+          mode === 'validate'
+            ? `Testing ${qIdx + 1} / ${total}`
+            : `Training ${qIdx + 1} / ${total}`,
+        predictedLabel: `"${pair.inputRaw}" → "${pair.outputRaw}"`,
+        rawVector: rounded,
+        hasExpected: false,
+        isCorrect: null,
+        note: extraNote || (mode === 'validate' ? 'Forward test pass' : 'Forward pass'),
+      },
+      false
+    );
+  }
+
+  // Synced Multi-Core Parallel Worker Training (> 20 items, e.g., 10,000 items)
+  // On each synced step, ALL CPU training workers process a batch in parallel,
+  // update weights, advance the synced completion counter, checkpoint to DB,
+  // and sync the rolling animation directly to what the workers completed!
+  /** Executes sub-steps of true parallel mini-batch gradient accumulation across all training CPU workers. */
+  async function runBatchWorkerSteps(proj, anim, pairs, batchEnd, subSteps = 4, learningRate = 0.055) {
+    const total = anim.queue.length;
+    try {
+      for (let sub = 0; sub < subSteps; sub++) {
+        if (!state.anim || state.anim !== anim) return;
+        const shardResults = await computePool.runShards(
+          'compute_grad_shard',
+          pairs,
+          (shardPairs) => ({
+            layerSizes: proj.network.layerSizes.slice(),
+            precisionBits: proj.precisionBits,
+            masterWeights: proj.network.masterWeights,
+            masterBiases: proj.network.masterBiases,
+            shardPairs,
+          })
+        );
+        if (!state.anim || state.anim !== anim) return;
+        const { sumW, sumB, totalMse, totalCount } = sumWorkerGradientShards(shardResults);
+        if (sumW && totalCount > 0) {
+          proj.network.applyAccumulatedGradients(
+            sumW,
+            sumB,
+            totalCount,
+            learningRate,
+            sub < subSteps - 1
+          );
+          if (sub === subSteps - 1) state.renderRevision += 1;
+          anim.latestMse = totalMse / totalCount;
+        }
+      }
+
+      if (state.anim === anim) {
+        const nextQIdx = batchEnd < total ? batchEnd : total - 1;
+        anim.syncedCompleted = batchEnd;
+        anim.workerProgress = batchEnd / Math.max(1, total);
+        proj.trainingProgress = {
+          mode: 'batch',
+          qIdx: nextQIdx,
+          total,
+          processedCount: batchEnd,
+          mse: anim.latestMse,
+        };
+        updateSyncedCompletionUI(batchEnd, total);
+        updateResumeButtonsUI(proj);
+        if (!Array.isArray(proj.epochHistory)) proj.epochHistory = [];
+        const stepSpan = Math.max(1, Math.floor(total / 8));
+        if (batchEnd - (anim.lastChartSampledAt || 0) >= stepSpan || batchEnd >= total) {
+          anim.lastChartSampledAt = batchEnd;
+          recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+          renderSidebarOutputChart(proj);
+        }
+        persistProject(proj, false);
+        writeSyncCheckpointSnapshot(false);
+      }
+    } catch (err) {
+      if (state.anim === anim) {
+        anim.workerError = err?.message || 'Batch worker training error';
+      }
+    } finally {
+      if (state.anim === anim) {
+        anim.workerPending = false;
+      }
+    }
+  }
+
+  /** Runs a balanced global consolidation pass using parallel gradient workers so all earlier examples stay accurate. */
+  async function runMultiWorkerConsolidation(proj, queue, steps, learningRate, anim) {
+    const total = queue.length;
+    const sampleCap = Math.min(total, 240);
+    const stride = Math.max(1, Math.floor(total / sampleCap));
+    proj.network.resetAdamState();
+    try {
+      for (let st = 0; st < steps; st++) {
+        if (!state.anim || state.anim !== anim) return;
+        const offset = st % stride;
+        const sample = [];
+        for (let i = offset; i < total && sample.length < sampleCap; i += stride) {
+          sample.push(queue[i]);
+        }
+        const shardResults = await computePool.runShards(
+          'compute_grad_shard',
+          sample,
+          (shardPairs) => ({
+            layerSizes: proj.network.layerSizes.slice(),
+            precisionBits: proj.precisionBits,
+            masterWeights: proj.network.masterWeights,
+            masterBiases: proj.network.masterBiases,
+            shardPairs,
+          })
+        );
+        if (!state.anim || state.anim !== anim) return;
+        const { sumW, sumB, totalMse, totalCount } = sumWorkerGradientShards(shardResults);
+        if (sumW && totalCount > 0) {
+          proj.network.applyAccumulatedGradients(
+            sumW,
+            sumB,
+            totalCount,
+            learningRate,
+            st < steps - 1
+          );
+          if (st === steps - 1) state.renderRevision += 1;
+          anim.latestMse = totalMse / totalCount;
+          if ((st + 1) % 35 === 0 || st === steps - 1) {
+            recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+          }
+        }
+      }
+    } catch (err) {
+      if (state.anim === anim) {
+        anim.workerError = err?.message || 'Consolidation worker error';
+      }
+    } finally {
+      if (state.anim === anim) {
+        anim.workerPending = false;
+      }
+    }
+  }
+
+  async function runParallelWorkerValidation(proj, valQueue, allVocab, anim) {
+    const workerCount = computePool.activeWorkerCount;
+    updateComputePanelUI(`Validating ${valQueue.length} items on ${workerCount} CPU Workers · Synced 60fps`);
+
+    try {
+      const compactVocab = deduplicateVocab(allVocab);
+      const shardResults = await computePool.runShards(
+        'validate_shard',
+        valQueue,
+        (valShard) => ({
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          valShard,
+          vocab: compactVocab,
+          outputCount: proj.outputCount,
+          tolerance: proj.tolerance,
+        })
+      );
+
+      if (!state.anim || state.anim !== anim) return;
+
+      const mergedRows = [];
+      let passed = 0;
+      let sumRmse = 0;
+      let rmseCount = 0;
+      for (const s of shardResults) {
+        mergedRows.push(...s.rows);
+        passed += s.passed;
+        sumRmse += s.sumRmse;
+        rmseCount += s.rmseCount;
+      }
+
+      anim.workerResults = {
+        rows: mergedRows,
+        passed,
+        avgRmse: rmseCount > 0 ? (sumRmse / rmseCount).toFixed(3) : '0.000',
+      };
+      anim.workerDone = true;
+    } catch (err) {
+      anim.workerError = err?.message || 'Validation failed';
+      anim.workerDone = true;
+    }
+  }
+
+  function startValidationSequence(proj, valPairs, allVocab) {
+    const numWeightLayers = proj.network.layerSizes.length - 1;
+    const isParallel = valPairs.length > 20;
+    const forwardDur = isParallel
+      ? Math.max(320, numWeightLayers * 240)
+      : valPairs.length > 1
+        ? Math.max(260, numWeightLayers * 200)
+        : Math.max(420, numWeightLayers * 320);
+
+    const anim = {
+      type: 'validate',
+      mode: isParallel ? 'parallel' : 'interactive',
+      phase: 'forward',
+      startTime: performance.now(),
+      queue: valPairs,
+      vocab: deduplicateVocab(allVocab),
+      qIdx: 0,
+      forwardDur,
+      results: [],
+      workerDone: false,
+      workerResults: null,
+    };
+
+    state.anim = anim;
+    applyActiveQuestionToSidebar(
+      proj,
+      valPairs[0],
+      0,
+      valPairs.length,
+      'validate',
+      isParallel
+        ? `Validating on ${computePool.activeWorkerCount} CPU workers`
+        : 'Forward test pass'
+    );
+
+    if (isParallel) {
+      runParallelWorkerValidation(proj, valPairs, allVocab, anim);
+    } else {
+      updateComputePanelUI(`Testing on ${computePool.activeWorkerCount} Worker · Anim 60fps`);
+    }
+  }
+
+  function finalizeValidationAndEnterTestingArea(proj, anim) {
+    let rows;
+    let passed;
+    let avgRmse;
+
+    if (anim.workerResults) {
+      rows = anim.workerResults.rows;
+      passed = anim.workerResults.passed;
+      avgRmse = anim.workerResults.avgRmse;
+    } else {
+      rows = anim.results;
+      passed = rows.filter((r) => r.isCorrect).length;
+      const rmseVals = rows.map((r) => r.rmse).filter((v) => typeof v === 'number');
+      avgRmse = rmseVals.length
+        ? (rmseVals.reduce((a, b) => a + b, 0) / rmseVals.length).toFixed(3)
+        : '0.000';
+    }
+
+    const modeLabels = {
+      all: 'Train All & Validate All',
+      'split-80-20': '80% Train / 20% Val',
+      manual: 'Manual',
+    };
+
+    proj.validationReport = {
+      total: rows.length,
+      passed,
+      avgRmse,
+      tolerance: proj.tolerance,
+      modeLabel: modeLabels[proj.validationSplit] || 'Validation',
+      rows,
+    };
+    proj.inTestingArea = true;
+
+    if (proj.uploadedSamples.length > 0) {
+      const { trainPairs } = splitDatasetForValidation(proj.uploadedSamples, proj.validationSplit);
+      const doneTrainBefore = trainPairs.length;
+      const doneTestBefore = proj.uploadedSamples.length;
+      renderDatasetSummary(proj, {
+        doneTrainBefore,
+        doneTestBefore,
+        rolling: false,
+        forceRebuild: true,
+      });
+    }
+
+    const lastRow = rows[rows.length - 1];
+    const lastExpectedVec = lastRow?.expectedRaw
+      ? roundVec(
+          encodeTextToVector(lastRow.expectedRaw, proj.outputCount, { isTarget: true }).vector,
+          3
+        )
+      : null;
+    showPredictionResult({
+      modeLabel: 'Testing Complete',
+      predictedLabel:
+        rows.length > 1
+          ? `Validated ${passed} / ${rows.length} correct`
+          : lastRow.predictedLabel,
+      rawVector: lastRow.rawVector,
+      expectedVector: lastExpectedVec,
+      inputRaw: lastRow?.inputRaw || '',
+      expectedRaw: lastRow?.expectedRaw || '',
+      hasExpected: true,
+      isCorrect: rows.length > 1 ? passed === rows.length : lastRow.isCorrect,
+      note: 'Entered Testing Area',
+    });
+
+    renderValidationReport(proj);
+    renderProjectSizePanel(proj);
+    updateSegmentDashboardUI(proj);
+    renderSidebarOutputChart(proj);
+    state.anim = null;
+    updateResumeButtonsUI(proj);
+    setActionButtonsDisabled(false);
+    updateComputePanelUI();
+    persistProject(proj, true);
+    drawNetwork();
+    scrollToTestingArea();
+  }
+
+  function completeTrainingAndContinue(proj, anim, now) {
+    proj.hasTrained = true;
+    proj.trainingStatus = 'completed';
+    mergeLearnedMemoryPairs(proj, anim.queue);
+    proj.trainingProgress = {
+      mode: anim.mode,
+      qIdx: anim.queue.length - 1,
+      total: anim.queue.length,
+      processedCount: anim.queue.length,
+      mse: anim.latestMse ?? null,
+    };
+    DB.clearSyncRecovery();
+    if (anim.type !== 'auto_adjust' && anim.queue.length > 0) {
+      recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+    }
+    updateSyncedCompletionUI(anim.queue.length, anim.queue.length);
+    renderProjectSizePanel(proj);
+    renderProjectsList();
+    updateSegmentDashboardUI(proj);
+    updateWeightsPersistenceUI(proj);
+    renderSidebarOutputChart(proj);
+    persistProject(proj, true);
+
+    if (
+      proj.autoTestAfterTraining &&
+      proj.validationSplit !== 'manual' &&
+      anim.valQueue.length > 0
+    ) {
+      startValidationSequence(proj, anim.valQueue, anim.allVocab);
+      drawNetwork(now);
+      requestAnimationFrame(runAnimationLoop);
+      return;
+    }
+
+    if (proj.uploadedSamples.length > 0) {
+      renderDatasetSummary(proj, {
+        doneTrainBefore: anim.queue.length,
+        rolling: false,
+        forceRebuild: true,
+      });
+    }
+
+    const lastPair = anim.queue[anim.queue.length - 1];
+    const afterRes = proj.network.forward(lastPair.inputVec);
+    const decoded = decodeOutput(
+      afterRes.output,
+      deduplicateVocab(anim.allVocab),
+      lastPair.outputRaw,
+      proj.outputCount,
+      { tolerance: proj.tolerance }
+    );
+
+    proj.inTestingArea = true;
+    renderValidationReport(proj);
+    showPredictionResult({
+      modeLabel: 'Training Complete',
+      predictedLabel:
+        anim.queue.length > 1 ? `Trained ${anim.queue.length} questions` : decoded.predictedLabel,
+      rawVector: decoded.rawVector,
+      expectedVector: roundVec(lastPair.targetVec, 3),
+      inputRaw: lastPair.inputRaw,
+      expectedRaw: lastPair.outputRaw,
+      hasExpected: false,
+      isCorrect: null,
+      note: anim.workerError ? `Note: ${anim.workerError}` : 'Ready to Test & Download',
+    });
+
+    state.anim = null;
+    updateResumeButtonsUI(proj);
+    setActionButtonsDisabled(false);
+    updateSegmentDashboardUI(proj);
+    renderSidebarOutputChart(proj);
+    updateComputePanelUI();
+    persistProject(proj, true);
+    drawNetwork();
+    scrollToTestingArea();
+  }
+
+  // Dedicated 60fps Animation Engine Loop — synced with CPU Workers
+  function runAnimationLoop(now) {
+    const proj = getActiveProject();
+    if (!state.anim || !proj) {
+      if (isChatbotProject(proj)) {
+        drawChatbotCanvas();
+      } else {
+        drawNetwork();
+      }
+      return;
+    }
+
+    const anim = state.anim;
+    if (anim.type === 'chatbot_train') {
+      runChatbotAnimTick(proj, anim, now);
+      return;
+    }
+    if (anim.type === 'chatbot_test') {
+      runChatbotTestTick(proj, anim, now);
+      return;
+    }
+    const elapsed = now - anim.startTime;
+
+    if (anim.phase === 'forward') {
+      if (elapsed >= anim.forwardDur) {
+        if (anim.type === 'test') {
+          const outRes = proj.network.forward(anim.testInputVec);
+          const decoded = decodeOutput(
+            outRes.output,
+            anim.vocab,
+            anim.expectedRaw,
+            proj.outputCount,
+            { tolerance: proj.tolerance }
+          );
+          const expectedVec = anim.expectedRaw
+            ? roundVec(
+                encodeTextToVector(anim.expectedRaw, proj.outputCount, { isTarget: true }).vector,
+                3
+              )
+            : null;
+          let extraNote = '';
+          let predDisplay = decoded.predictedLabel;
+          if (proj.projectType === 'image-compress') {
+            const cmp = computeCompressionMetrics(
+              proj.network,
+              anim.testInputVec,
+              outRes.output,
+              outRes.activations
+            );
+            predDisplay = `Compressed ${cmp.ratio}x (${cmp.savedPct}% saved) · PSNR ${cmp.psnr} dB`;
+            extraNote = `Bottleneck [${cmp.latentCode.join(', ')}]`;
+          }
+          proj.inTestingArea = true;
+          state.chartTab = 'output';
+          renderValidationReport(proj);
+          showPredictionResult({
+            modeLabel: proj.projectType === 'image-compress' ? 'Compression Result' : 'Test Result',
+            predictedLabel: predDisplay,
+            rawVector: decoded.rawVector,
+            expectedVector: expectedVec,
+            inputRaw: inputField.value.trim(),
+            expectedRaw: anim.expectedRaw,
+            hasExpected: decoded.hasExpected,
+            isCorrect: decoded.isCorrect,
+            note: extraNote || undefined,
+          });
+          state.anim = null;
+          setActionButtonsDisabled(false);
+          updateComputePanelUI();
+          persistProject(proj, true);
+          drawNetwork();
+          scrollToTestingArea();
+          return;
+        }
+
+        if (anim.type === 'validate') {
+          if (anim.mode === 'parallel') {
+            if (anim.workerDone) {
+              finalizeValidationAndEnterTestingArea(proj, anim);
+              return;
+            }
+            anim.qIdx = Math.min(
+              anim.queue.length - 1,
+              anim.qIdx + Math.max(1, Math.floor(anim.queue.length / 18))
+            );
+            anim.startTime = now;
+            applyActiveQuestionToSidebar(
+              proj,
+              anim.queue[anim.qIdx],
+              anim.qIdx,
+              anim.queue.length,
+              'validate',
+              `Validating on ${computePool.activeWorkerCount} CPU workers...`
+            );
+            drawNetwork(now);
+            requestAnimationFrame(runAnimationLoop);
+            return;
+          }
+
+          const curPair = anim.queue[anim.qIdx];
+          const outRes = proj.network.forward(curPair.inputVec);
+          const decoded = decodeOutput(
+            outRes.output,
+            anim.vocab,
+            curPair.outputRaw,
+            proj.outputCount,
+            { tolerance: proj.tolerance }
+          );
+          anim.results.push({
+            origIdx: curPair.origIdx,
+            inputRaw: curPair.inputRaw,
+            expectedRaw: curPair.outputRaw,
+            predictedLabel: decoded.predictedLabel,
+            rawVector: decoded.rawVector,
+            rmse: decoded.rmse,
+            isCorrect: Boolean(decoded.isCorrect),
+          });
+
+          if (anim.qIdx + 1 < anim.queue.length) {
+            anim.qIdx += 1;
+            anim.startTime = now;
+            applyActiveQuestionToSidebar(
+              proj,
+              anim.queue[anim.qIdx],
+              anim.qIdx,
+              anim.queue.length,
+              'validate'
+            );
+          } else {
+            finalizeValidationAndEnterTestingArea(proj, anim);
+            return;
+          }
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        // Auto-Adjust Segment Epoch Forward -> Backward transition
+        if (anim.type === 'auto_adjust') {
+          anim.phase = 'backward';
+          anim.startTime = now;
+          anim.workerPending = true;
+          dispatchAutoAdjustEpoch(proj, anim);
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        // Training Forward -> Backward transition
+        anim.phase = 'backward';
+        anim.startTime = now;
+
+        if (anim.mode === 'interactive') {
+          const curPair = anim.queue[anim.qIdx];
+          let replayPairs = selectBoundedReplay(anim.queue, anim.qIdx, 10, 10);
+          if (anim.priorReplay && anim.priorReplay.length > 0) {
+            replayPairs = replayPairs.concat(anim.priorReplay.slice(0, 8));
+          }
+          anim.workerPending = true;
+
+          computePool
+            .runTask('train_question', {
+              layerSizes: proj.network.layerSizes.slice(),
+              precisionBits: proj.precisionBits,
+              masterWeights: proj.network.masterWeights,
+              masterBiases: proj.network.masterBiases,
+              adamState: proj.network.exportAdamState(),
+              curPair,
+              replayPairs,
+              epochs: anim.qIdx === 0 && anim.queue.length > 1 ? 2 : anim.epochsPerQuestion,
+            })
+            .then((res) => {
+              if (state.anim === anim) {
+                applyWorkerNetworkState(proj, res);
+                anim.latestMse = res.mse;
+                const doneCount = anim.qIdx + 1;
+                anim.syncedCompleted = doneCount;
+                const nextIdx = doneCount < anim.queue.length ? doneCount : anim.qIdx;
+                proj.trainingProgress = {
+                  mode: 'interactive',
+                  qIdx: nextIdx,
+                  total: anim.queue.length,
+                  processedCount: doneCount,
+                  mse: res.mse,
+                };
+                updateSyncedCompletionUI(doneCount, anim.queue.length);
+                updateResumeButtonsUI(proj);
+                const interactiveSpan = Math.max(1, Math.floor(anim.queue.length / 5));
+                if (
+                  doneCount - (anim.lastChartSampledAt || 0) >= interactiveSpan ||
+                  doneCount >= anim.queue.length
+                ) {
+                  anim.lastChartSampledAt = doneCount;
+                  recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+                  renderSidebarOutputChart(proj);
+                }
+                persistProject(proj, false);
+                writeSyncCheckpointSnapshot(false);
+              }
+            })
+            .catch((err) => {
+              if (state.anim === anim) {
+                anim.workerError = err?.message || 'Worker training error';
+              }
+            })
+            .finally(() => {
+              if (state.anim === anim) {
+                anim.workerPending = false;
+              }
+            });
+
+          showPredictionResult(
+            {
+              modeLabel: `Training ${anim.qIdx + 1} / ${anim.queue.length}`,
+              predictedLabel: `"${curPair.inputRaw}" → "${curPair.outputRaw}"`,
+              rawVector: roundVec(proj.network.forward(curPair.inputVec).output, 3),
+              hasExpected: false,
+              isCorrect: null,
+              note: `CPU worker training · Anim 60fps`,
+            },
+            false
+          );
+        } else {
+          // Parallel lockstep micro-batch mode (> 100 items): workers & animation stay synced on every batch
+          const batchEnd = Math.min(anim.queue.length, anim.qIdx + anim.batchSize);
+          const curBatch = anim.queue.slice(anim.qIdx, batchEnd);
+          let replayPairs = selectBoundedReplay(anim.queue, anim.qIdx, 8, 12);
+          if (anim.priorReplay && anim.priorReplay.length > 0) {
+            replayPairs = replayPairs.concat(anim.priorReplay.slice(0, 8));
+          }
+          const curPair = anim.queue[anim.qIdx];
+          anim.batchEnd = batchEnd;
+          anim.workerPending = true;
+
+          runBatchWorkerSteps(proj, anim, curBatch.concat(replayPairs), batchEnd, 4, 0.055);
+
+          const pct = Math.round((anim.qIdx / Math.max(1, anim.queue.length)) * 100);
+          showPredictionResult(
+            {
+              modeLabel: `Training ${anim.qIdx + 1}–${batchEnd} / ${anim.queue.length}`,
+              predictedLabel: `"${curPair.inputRaw}" → "${curPair.outputRaw}"`,
+              rawVector: roundVec(proj.network.forward(curPair.inputVec).output, 3),
+              hasExpected: false,
+              isCorrect: null,
+              note: `${computePool.activeWorkerCount} CPU Workers · Synced ${pct}%`,
+            },
+            false
+          );
+        }
+      }
+    } else if (anim.phase === 'backward') {
+      if (elapsed >= anim.backwardDur) {
+        if (anim.type === 'auto_adjust') {
+          if (anim.workerPending) {
+            drawNetwork(now);
+            requestAnimationFrame(runAnimationLoop);
+            return;
+          }
+          if (anim.epoch < anim.totalEpochs) {
+            anim.epoch += 1;
+            anim.phase = 'forward';
+            anim.startTime = now;
+            showPredictionResult(
+              {
+                modeLabel: `Auto-Adjust Epoch ${anim.epoch} / ${anim.totalEpochs}`,
+                predictedLabel: `Segment [${proj.network.layerSizes.join('-')}]`,
+                rawVector: roundVec(
+                  proj.network.forward(anim.queue[anim.epoch % anim.queue.length].inputVec).output,
+                  3
+                ),
+                hasExpected: false,
+                isCorrect: null,
+                note: anim.latestEval
+                  ? `Acc ${anim.latestEval.accuracyPct}% · MSE ${anim.latestEval.mse.toFixed(4)}`
+                  : 'Training adjusted segment...',
+              },
+              false
+            );
+          } else {
+            finalizeAutoAdjustTraining(proj, anim, now);
+            return;
+          }
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        if (anim.workerPending) {
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        const nextIdx =
+          anim.mode === 'batch' ? (anim.batchEnd ?? anim.qIdx + anim.batchSize) : anim.qIdx + 1;
+
+        if (nextIdx < anim.queue.length) {
+          anim.qIdx = nextIdx;
+          anim.phase = 'forward';
+          anim.startTime = now;
+          const pct = Math.round((anim.qIdx / Math.max(1, anim.queue.length)) * 100);
+          applyActiveQuestionToSidebar(
+            proj,
+            anim.queue[anim.qIdx],
+            anim.qIdx,
+            anim.queue.length,
+            'train',
+            anim.mode === 'batch'
+              ? `${computePool.activeWorkerCount} CPU Workers · Synced ${pct}%`
+              : 'Forward pass'
+          );
+        } else {
+          if (anim.queue.length > 1 && !anim.consolidated) {
+            anim.consolidated = true;
+            anim.workerPending = true;
+            const consolidationSet =
+              anim.consolidationExtra && anim.consolidationExtra.length > 0
+                ? anim.queue.concat(anim.consolidationExtra)
+                : anim.queue;
+            if (consolidationSet.length <= 35) {
+              computePool
+                .runTask('train_shard', {
+                  layerSizes: proj.network.layerSizes.slice(),
+                  precisionBits: proj.precisionBits,
+                  masterWeights: proj.network.masterWeights,
+                  masterBiases: proj.network.masterBiases,
+                  adamState: proj.network.exportAdamState(),
+                  resetAdam: !anim.keepExistingWeights,
+                  shardPairs: consolidationSet,
+                  epochs: 360,
+                  learningRate: anim.keepExistingWeights ? 0.05 : 0.068,
+                })
+                .then((res) => {
+                  if (state.anim === anim) {
+                    applyWorkerNetworkState(proj, res);
+                  }
+                })
+                .catch((err) => {
+                  if (state.anim === anim) {
+                    anim.workerError = err?.message || 'Consolidation error';
+                  }
+                })
+                .finally(() => {
+                  if (state.anim === anim) {
+                    anim.workerPending = false;
+                  }
+                });
+            } else {
+              runMultiWorkerConsolidation(
+                proj,
+                consolidationSet,
+                140,
+                anim.keepExistingWeights ? 0.05 : 0.065,
+                anim
+              );
+            }
+            drawNetwork(now);
+            requestAnimationFrame(runAnimationLoop);
+            return;
+          }
+
+          completeTrainingAndContinue(proj, anim, now);
+          return;
+        }
+      }
+    }
+
+    drawNetwork(now);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  /**
+   * Builds progressive multi-cycle N-gram training units (Cycles 1->2->3->4->5, capped at 5 words).
+   * Cycle 1 trains individual 1-word predictions; Cycle 2 uses 2 words; ... Cycle N uses N words.
+   */
+  function buildChatbotTrainingUnits(segments, orderPlan) {
+    const total = segments.length;
+    if (total === 0) return { mode: 'word_step', units: [], plan: orderPlan };
+
+    const plan =
+      orderPlan && Array.isArray(orderPlan.cycles)
+        ? orderPlan
+        : resolveNgramCyclePlan(orderPlan || 'all5');
+    const cycles = plan.cycles;
+    const cascadeBelow = plan.progressive;
+
+    if (total <= 8) {
+      const units = [];
+      for (let c = 0; c < cycles.length; c++) {
+        const cycleOrder = cycles[c];
+        for (let s = 0; s < total; s++) {
+          const toks = segments[s].tokens || [];
+          for (let t = 1; t < toks.length; t++) {
+            const start = Math.max(0, t - cycleOrder);
+            units.push({
+              segIdx: s,
+              targetOrder: cycleOrder,
+              cascadeBelow,
+              cycleIdx: c,
+              totalCycles: cycles.length,
+              prefixTokens: toks.slice(start, t),
+              targetToken: toks[t],
+            });
+          }
+        }
+      }
+      return { mode: 'word_step', units, plan };
+    }
+
+    if (total <= 60) {
+      const units = [];
+      for (let c = 0; c < cycles.length; c++) {
+        const cycleOrder = cycles[c];
+        for (let s = 0; s < total; s++) {
+          units.push({
+            segIdx: s,
+            targetOrder: cycleOrder,
+            cascadeBelow,
+            cycleIdx: c,
+            totalCycles: cycles.length,
+            tokens: segments[s].tokens,
+          });
+        }
+      }
+      return { mode: 'segment_step', units, plan };
+    }
+
+    const batchesPerCycle = Math.max(4, Math.floor(84 / Math.max(1, cycles.length)));
+    const batchSize = Math.min(80, Math.max(6, Math.ceil(total / batchesPerCycle)));
+    const units = [];
+    for (let c = 0; c < cycles.length; c++) {
+      const cycleOrder = cycles[c];
+      for (let start = 0; start < total; start += batchSize) {
+        const end = Math.min(total, start + batchSize);
+        units.push({
+          startIdx: start,
+          endIdx: end,
+          segIdx: end - 1,
+          targetOrder: cycleOrder,
+          cascadeBelow,
+          cycleIdx: c,
+          totalCycles: cycles.length,
+          segments: segments.slice(start, end),
+        });
+      }
+    }
+    return { mode: 'batch_step', units, plan };
+  }
+
+  /** Shows single chatbot prediction step inside sidebar result box & main screen stage. */
+  function showChatbotPredictionBox(proj, info) {
+    proj.lastResult = info;
+    if (cbPredBox) {
+      cbPredBox.hidden = false;
+      cbPredMode.textContent = info.modeLabel || 'Next Word';
+      cbPredText.textContent = info.predictedLabel || '';
+      cbPredCandidates.textContent = info.note || '';
+      if (info.hasExpected && info.isCorrect !== null) {
+        cbPredBadge.hidden = false;
+        cbPredBadge.className = `status-badge ${info.isCorrect ? 'correct' : 'incorrect'}`;
+        cbPredBadge.textContent = info.isCorrect ? 'Right Word' : 'Penalized & Fixed';
+      } else {
+        cbPredBadge.hidden = true;
+      }
+    }
+  }
+
+  /** Completes a Chatbot multi-pass training session cleanly. */
+  function finalizeChatbotTraining(proj, anim) {
+    const model = proj.chatbotModel;
+    proj.hasTrained = true;
+    proj.trainingStatus = 'completed';
+    proj.trainingProgress = {
+      mode: 'chatbot',
+      passIdx: anim.totalPasses - 1,
+      totalPasses: anim.totalPasses,
+      segIdx: Math.max(0, proj.chatbotSegments.length - 1),
+      total: anim.totalGlobalSteps,
+      processedCount: anim.totalGlobalSteps,
+    };
+    DB.clearSyncRecovery();
+
+    const segLen = proj.chatbotSegments.length;
+    renderChatbotSegmentsWindow(proj, {
+      doneBefore: segLen,
+      penalizedSet: anim.penalizedSegs,
+      rolling: false,
+      forceRebuild: true,
+    });
+    updateChatbotProgressUI(anim.totalGlobalSteps, anim.totalGlobalSteps);
+
+    const acc = model.getAccuracyPct();
+    const summary = model.getModelSummary(proj.chatbotSegments);
+    const windowStr =
+      summary.progressive && summary.contextWindow > 1
+        ? `${summary.contextWindow} prev words (Cycles 1→${summary.contextWindow})`
+        : `${summary.contextWindow} prev words`;
+    proj.chatbotChatLog.push({
+      role: 'bot',
+      text: `Training finished (${segLen} segments, ${anim.totalPasses} passes) · Context Window: ${windowStr} · Tokens: ${summary.segmentTokenCount} total (${summary.vocabTokens} vocab, ${summary.totalTransitions} links) · Accuracy: ${acc}%.`,
+    });
+    renderChatbotChatLog(proj);
+
+    showChatbotPredictionBox(proj, {
+      modeLabel: 'Training Complete',
+      predictedLabel: `Window: ${summary.contextWindow} words · Tokens: ${summary.segmentTokenCount} (${summary.vocabTokens} vocab)`,
+      rawVector: [],
+      hasExpected: true,
+      isCorrect: true,
+      note: `Accuracy ${acc}% · Reply up to ${summary.maxReplyTokens} tokens · ${model.penaltyCount} penalties fixed`,
+    });
+
+    state.anim = null;
+    setActionButtonsDisabled(false);
+    updateResumeButtonsUI(proj);
+    updateWeightsPersistenceUI(proj);
+    renderChatbotDashboardUI(proj, 'Training complete · Token weights saved cumulatively');
+    renderProjectsList();
+    persistProject(proj, true);
+    drawChatbotCanvas();
+  }
+
+  /** Animates Predict -> Red Penalize Back (if wrong) -> Green Correct Word Forward on Chatbot canvas. */
+  function runChatbotAnimTick(proj, anim, now) {
+    const elapsed = now - anim.startTime;
+    const unit = anim.units[anim.unitIdx];
+    if (!unit) {
+      finalizeChatbotTraining(proj, anim);
+      return;
+    }
+
+    if (anim.phase === 'predict') {
+      if (elapsed >= anim.predictDur && !anim.workerPending) {
+        if (anim.mode === 'word_step') {
+          const stepRes = proj.chatbotModel.trainNextTokenStep(
+            unit.prefixTokens,
+            unit.targetToken,
+            proj.chatbotPenaltyRule,
+            {
+              targetOrder: unit.targetOrder,
+              cascadeBelow: unit.cascadeBelow !== false,
+            }
+          );
+          if (stepRes) {
+            anim.currentStep = stepRes;
+            proj.chatbotLastStep = stepRes;
+            if (!stepRes.hit) anim.penalizedSegs.add(unit.segIdx);
+          }
+          anim.completedUnit = true;
+          anim.phase = stepRes && !stepRes.hit ? 'penalize' : 'correct';
+          anim.startTime = now;
+        } else if (anim.mode === 'segment_step') {
+          const res = proj.chatbotModel.trainSegment(unit.tokens, {
+            recordSteps: true,
+            penaltyRule: proj.chatbotPenaltyRule,
+            targetOrder: unit.targetOrder,
+            cascadeBelow: unit.cascadeBelow !== false,
+          });
+          if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
+          const pick =
+            (res.steps && res.steps.find((s) => !s.hit)) ||
+            (res.steps && res.steps[res.steps.length - 1]);
+          if (pick) {
+            anim.currentStep = pick;
+            proj.chatbotLastStep = pick;
+          }
+          anim.completedUnit = true;
+          anim.phase = pick && !pick.hit ? 'penalize' : 'correct';
+          anim.startTime = now;
+        } else {
+          // Batched large raw text on background CPU worker (guarded against duplicate dispatch & worker errors)
+          const unitKey = `${anim.passIdx}:${anim.unitIdx}`;
+          if (anim.dispatchedBatchKey === unitKey) {
+            drawChatbotCanvas(now);
+            requestAnimationFrame(runAnimationLoop);
+            return;
+          }
+          anim.dispatchedBatchKey = unitKey;
+          anim.workerPending = true;
+          anim.statusLabel = `CYCLE ${unit.targetOrder}-GRAM · SEGS ${unit.startIdx + 1}-${unit.endIdx}/${proj.chatbotSegments.length}`;
+          computePool
+            .runTask('chatbot_train_batch', {
+              exportedState: proj.chatbotModel.exportState(),
+              segments: unit.segments,
+              penaltyRule: proj.chatbotPenaltyRule,
+              targetOrder: unit.targetOrder,
+              cascadeBelow: unit.cascadeBelow !== false,
+            })
+            .then((res) => {
+              if (state.anim === anim && res) {
+                proj.chatbotModel = TokenChatbotModel.fromExport(res.exportedState);
+                if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
+                if (res.sampleStep) {
+                  anim.currentStep = res.sampleStep;
+                  proj.chatbotLastStep = res.sampleStep;
+                }
+                anim.phase = res.sampleStep && !res.sampleStep.hit ? 'penalize' : 'correct';
+                anim.startTime = performance.now();
+              }
+            })
+            .catch((err) => {
+              console.warn('Chatbot batch worker fallback error:', err);
+              if (state.anim === anim) {
+                anim.phase = 'correct';
+                anim.startTime = performance.now();
+              }
+            })
+            .finally(() => {
+              if (state.anim === anim) {
+                anim.workerPending = false;
+                anim.completedUnit = true;
+              }
+            });
+          drawChatbotCanvas(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        if (anim.currentStep) {
+          const st = anim.currentStep;
+          const ordUsed = st.targetOrder || unit.targetOrder || proj.chatbotOrder;
+          showChatbotPredictionBox(
+            proj,
+            {
+              modeLabel: st.hit
+                ? `${ordUsed}-Gram Match ✓`
+                : `${ordUsed}-Gram Wrong -> Penalize & Correct`,
+              predictedLabel: st.hit
+                ? `"${st.prefixTokens.join(' ')}" → "${st.targetToken}"`
+                : `Penalized "${st.beforePredicted}" → "${st.targetToken}"`,
+              rawVector: [],
+              hasExpected: true,
+              isCorrect: st.hit,
+              note: `Cycle ${ordUsed}-Gram Acc: ${st.orderAccuracyPct ?? proj.chatbotModel.getAccuracyPct()}% · Overall: ${proj.chatbotModel.getAccuracyPct()}% · Penalties: ${proj.chatbotModel.penaltyCount}`,
+            }
+          );
+        }
+      }
+    } else if (anim.phase === 'penalize') {
+      if (elapsed >= anim.penalizeDur) {
+        anim.phase = 'correct';
+        anim.startTime = now;
+      }
+    } else if (anim.phase === 'correct') {
+      if (elapsed >= anim.correctDur && !anim.workerPending) {
+        anim.syncedCompleted += 1;
+        const doneSeg = Math.min(proj.chatbotSegments.length, unit.segIdx + 1);
+        const needDashSync = !anim.lastDashTime || now - anim.lastDashTime >= 90;
+        if (needDashSync) {
+          anim.lastDashTime = now;
+          const cyclePrefix = unit.targetOrder ? `Cycle ${unit.targetOrder}-Gram · ` : '';
+          renderChatbotDashboardUI(
+            proj,
+            `Pass ${anim.passIdx + 1}/${anim.totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
+          );
+          updateChatbotProgressUI(anim.syncedCompleted, anim.totalGlobalSteps);
+          updateResumeButtonsUI(proj);
+        }
+
+        proj.trainingProgress = {
+          mode: 'chatbot',
+          passIdx: anim.passIdx,
+          totalPasses: anim.totalPasses,
+          segIdx: unit.segIdx,
+          total: anim.totalGlobalSteps,
+          processedCount: anim.syncedCompleted,
+        };
+        persistProject(proj, false);
+        writeSyncCheckpointSnapshot(false);
+
+        if (anim.unitIdx + 1 < anim.units.length) {
+          anim.unitIdx += 1;
+        } else if (anim.passIdx + 1 < anim.totalPasses) {
+          anim.passIdx += 1;
+          anim.unitIdx = 0;
+        } else {
+          finalizeChatbotTraining(proj, anim);
+          return;
+        }
+
+        const nextUnit = anim.units[anim.unitIdx];
+        const segIdx = nextUnit.segIdx ?? 0;
+        const cOrd = nextUnit.targetOrder || proj.chatbotOrder;
+        if (anim.mode === 'word_step') {
+          const nextPred = proj.chatbotModel.predictNext(nextUnit.prefixTokens, {
+            targetOrder: cOrd,
+            strictOrder: true,
+          });
+          anim.currentStep = {
+            prefixTokens: nextUnit.prefixTokens,
+            orderUsed: Math.min(cOrd, nextUnit.prefixTokens.length),
+            targetOrder: cOrd,
+            beforePredicted: nextPred.predictedToken || '?',
+            targetToken: nextUnit.targetToken,
+            hit: true,
+            candidates: nextPred.candidates,
+          };
+          anim.statusLabel = `CYCLE ${nextUnit.cycleIdx + 1}/${nextUnit.totalCycles} (${cOrd}-GRAM) · SEG #${segIdx + 1}`;
+        } else {
+          anim.statusLabel = `CYCLE ${nextUnit.cycleIdx + 1}/${nextUnit.totalCycles} (${cOrd}-GRAM) · SEG #${segIdx + 1}/${proj.chatbotSegments.length}`;
+        }
+
+        renderChatbotSegmentsWindow(proj, {
+          activeSegIdx: segIdx,
+          doneBefore: segIdx,
+          rolling: true,
+          rollingFocusIdx: segIdx,
+          penalizedSet: anim.penalizedSegs,
+        });
+
+        anim.phase = 'predict';
+        anim.startTime = now;
+      }
+    }
+
+    drawChatbotCanvas(now);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  /** Animates live interactive next-word prediction or manual penalty correction on main black screen. */
+  function runChatbotTestTick(proj, anim, now) {
+    const elapsed = now - anim.startTime;
+    if (anim.phase === 'predict') {
+      if (elapsed >= anim.predictDur) {
+        anim.phase = anim.isPenaltyDemo ? 'penalize' : 'correct';
+        anim.startTime = now;
+      }
+    } else if (anim.phase === 'penalize') {
+      if (elapsed >= anim.penalizeDur) {
+        anim.phase = 'correct';
+        anim.startTime = now;
+      }
+    } else if (anim.phase === 'correct') {
+      if (elapsed >= anim.correctDur) {
+        state.anim = null;
+        setActionButtonsDisabled(false);
+        renderChatbotDashboardUI(proj);
+        drawChatbotCanvas();
+        return;
+      }
+    }
+    drawChatbotCanvas(now);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  function pauseChatbotTraining() {
+    const proj = getActiveProject();
+    if (!proj || !state.anim || state.anim.type !== 'chatbot_train') return;
+    const anim = state.anim;
+    proj.trainingStatus = 'paused';
+    proj.trainingProgress = {
+      mode: 'chatbot',
+      passIdx: anim.passIdx,
+      totalPasses: anim.totalPasses,
+      unitIdx: anim.unitIdx,
+      total: anim.totalGlobalSteps,
+      processedCount: anim.syncedCompleted,
+    };
+    state.anim = null;
+    updateResumeButtonsUI(proj);
+    setActionButtonsDisabled(false);
+    renderChatbotDashboardUI(proj, `Paused at ${anim.syncedCompleted}/${anim.totalGlobalSteps} steps`);
+    persistProject(proj, true);
+    writeSyncCheckpointSnapshot(true);
+    drawChatbotCanvas();
+  }
+
+  async function startChatbotTraining(isResume = false) {
+    const proj = getActiveProject();
+    if (!proj || !isChatbotProject(proj) || state.anim) return;
+
+    // Auto-segment raw textarea content if no segments yet
+    if (proj.chatbotSegments.length === 0 && cbRawTextInput && cbRawTextInput.value.trim()) {
+      await segmentAndAttachRawTextToChatbot(proj, 'Raw Text Input', cbRawTextInput.value.trim(), false);
+    }
+
+    if (proj.chatbotSegments.length === 0) {
+      showChatbotPredictionBox(proj, {
+        modeLabel: 'Training',
+        predictedLabel: 'Upload raw .txt/.json file or paste raw text first',
+        hasExpected: false,
+        isCorrect: null,
+        note: 'Text will be divided into segments automatically',
+      });
+      return;
+    }
+
+    const orderMode = cbContextOrderSelect?.value || proj.chatbotOrderMode || 'all5';
+    const progEnabled =
+      orderMode === 'all5'
+        ? true
+        : cbProgressiveCyclesCheckbox
+          ? cbProgressiveCyclesCheckbox.checked
+          : proj.chatbotProgressive !== false;
+    const plan = resolveNgramCyclePlan(orderMode, progEnabled);
+
+    proj.chatbotOrderMode = plan.modeKey;
+    proj.chatbotOrder = plan.maxOrder;
+    proj.chatbotProgressive = plan.progressive;
+    proj.chatbotPenaltyRule = cbPenaltyRuleSelect?.value || proj.chatbotPenaltyRule || 'standard';
+    proj.chatbotPasses = Number(cbEpochsSelect?.value) || proj.chatbotPasses || 2;
+
+    // Preserve previously learned chatbot word scores permanently (never wipe on retrain or new file)
+    if (!proj.chatbotModel) {
+      proj.chatbotModel = new TokenChatbotModel({
+        orderMode: plan.modeKey,
+        maxOrder: plan.maxOrder,
+        progressiveCycles: plan.progressive,
+        penaltyRule: proj.chatbotPenaltyRule,
+      });
+    } else {
+      proj.chatbotModel.maxOrder = plan.maxOrder;
+      proj.chatbotModel.orderMode = plan.modeKey;
+      proj.chatbotModel.progressiveCycles = plan.progressive;
+      proj.chatbotModel.penaltyRule = proj.chatbotPenaltyRule;
+    }
+
+    const { mode, units } = buildChatbotTrainingUnits(proj.chatbotSegments, plan);
+    if (units.length === 0) return;
+
+    const totalPasses = proj.chatbotPasses;
+    const totalGlobalSteps = units.length * totalPasses;
+
+    let passIdx = 0;
+    let unitIdx = 0;
+    let syncedCompleted = 0;
+    if (isResume && proj.trainingProgress && proj.trainingProgress.mode === 'chatbot') {
+      passIdx = Math.min(totalPasses - 1, Math.max(0, proj.trainingProgress.passIdx || 0));
+      unitIdx = Math.min(
+        units.length - 1,
+        Math.max(0, proj.trainingProgress.unitIdx ?? proj.trainingProgress.segIdx ?? 0)
+      );
+      syncedCompleted = Math.min(
+        totalGlobalSteps,
+        Math.max(0, proj.trainingProgress.processedCount || 0)
+      );
+    }
+
+    const predictDur = mode === 'word_step' ? 240 : mode === 'segment_step' ? 160 : 95;
+    const penalizeDur = mode === 'word_step' ? 280 : mode === 'segment_step' ? 190 : 110;
+    const correctDur = mode === 'word_step' ? 240 : mode === 'segment_step' ? 160 : 95;
+
+    const firstUnit = units[unitIdx];
+    const firstOrder = firstUnit.targetOrder || plan.maxOrder;
+    const firstSampleToks = firstUnit.tokens || firstUnit.segments?.[0]?.tokens || [];
+    const firstPrefix = firstSampleToks.slice(0, Math.min(firstOrder, Math.max(1, firstSampleToks.length - 1)));
+    const firstStep =
+      mode === 'word_step'
+        ? (() => {
+            const p0 = proj.chatbotModel.predictNext(firstUnit.prefixTokens, {
+              targetOrder: firstOrder,
+              strictOrder: true,
+            });
+            return {
+              prefixTokens: firstUnit.prefixTokens,
+              orderUsed: Math.min(firstOrder, firstUnit.prefixTokens.length),
+              targetOrder: firstOrder,
+              beforePredicted: p0.predictedToken || '?',
+              targetToken: firstUnit.targetToken,
+              hit: true,
+              candidates: p0.candidates,
+            };
+          })()
+        : {
+            prefixTokens: firstPrefix.length > 0 ? firstPrefix : ['...'],
+            orderUsed: firstPrefix.length,
+            targetOrder: firstOrder,
+            beforePredicted: '...',
+            targetToken: firstSampleToks[firstPrefix.length] || '...',
+            hit: true,
+            candidates: [],
+          };
+
+    proj.trainingStatus = 'running';
+    proj.chatbotLastStep = firstStep;
+
+    const anim = {
+      type: 'chatbot_train',
+      mode,
+      phase: 'predict',
+      startTime: performance.now(),
+      units,
+      unitIdx,
+      passIdx,
+      totalPasses,
+      totalGlobalSteps,
+      syncedCompleted,
+      predictDur,
+      penalizeDur,
+      correctDur,
+      penalizedSegs: new Set(),
+      currentStep: firstStep,
+      workerPending: false,
+      dispatchedBatchKey: null,
+      statusLabel: `CYCLE ${(firstUnit.cycleIdx || 0) + 1}/${firstUnit.totalCycles || 1} (${firstOrder}-GRAM) · SEG #${(firstUnit.segIdx || 0) + 1}`,
+    };
+
+    state.anim = anim;
+    setActionButtonsDisabled(true);
+    updateResumeButtonsUI(proj);
+    updateChatbotProgressUI(syncedCompleted, totalGlobalSteps);
+    renderChatbotSegmentsWindow(proj, {
+      activeSegIdx: firstUnit.segIdx || 0,
+      doneBefore: firstUnit.segIdx || 0,
+      rolling: true,
+      rollingFocusIdx: firstUnit.segIdx || 0,
+      forceRebuild: true,
+    });
+    renderChatbotDashboardUI(proj, `Training ${proj.chatbotSegments.length} segments (${mode})...`);
+    persistProject(proj, true);
+    writeSyncCheckpointSnapshot(false);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  async function segmentAndAttachRawTextToChatbot(proj, filename, content, saveToLibrary = true) {
+    if (!proj || !isChatbotProject(proj)) return;
+    const mode = cbSegmentModeSelect?.value || proj.chatbotSegmentMode || 'sentences';
+    proj.chatbotSegmentMode = mode;
+
+    const trimmed = String(content || '').trim();
+    if (!trimmed) return;
+
+    if (cbFileStatusEl) cbFileStatusEl.textContent = `Dividing ${filename} into segments...`;
+    const segRes = await computePool.runTask('chatbot_segment', {
+      filename,
+      content: trimmed,
+      segmentMode: mode,
+    });
+
+    const projected = estimateChatbotStorageStats(proj.chatbotModel, segRes.segmentCount);
+    if (projected.exceedsLimit || trimmed.length > MAX_CHATBOT_BYTES) {
+      if (cbFileStatusEl) cbFileStatusEl.textContent = 'Blocked: exceeds 20.00 MB limit.';
+      return;
+    }
+
+    if (saveToLibrary) {
+      const fileRec = {
+        id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'raw-text',
+        name: filename,
+        sizeBytes: content.length,
+        uploadedAt: Date.now(),
+        rawContent: trimmed.slice(0, 3000000),
+        samples: [],
+        segmentsMeta: {
+          segmentCount: segRes.segmentCount,
+          totalTokens: segRes.totalTokens,
+          vocabSize: segRes.vocabSize,
+        },
+      };
+      await DB.saveUploadedFileRecord(fileRec);
+      state.savedFiles.unshift(fileRec);
+      proj.uploadedFileId = fileRec.id;
+    }
+
+    proj.uploadedFileName = filename;
+    proj.chatbotRawText = trimmed.slice(0, 3000000);
+    proj.chatbotSegments = segRes.segments;
+    proj.trainingProgress = null;
+    if (proj.trainingStatus === 'paused') proj.trainingStatus = 'idle';
+
+    syncUIFromProject(proj);
+    persistProject(proj, true);
+  }
+
+  function pauseActiveTraining() {
+    const proj = getActiveProject();
+    if (!proj || !state.anim || state.anim.type !== 'train') return;
+    const anim = state.anim;
+    const done = anim.syncedCompleted ?? anim.qIdx ?? 0;
+    const total = anim.queue.length;
+    proj.trainingStatus = 'paused';
+    proj.trainingProgress = {
+      mode: anim.mode,
+      qIdx: Math.min(Math.max(0, total - 1), anim.qIdx),
+      total,
+      processedCount: Math.min(total, done),
+      mse: anim.latestMse ?? null,
+    };
+    state.anim = null;
+    updateResumeButtonsUI(proj);
+    setActionButtonsDisabled(false);
+    updateComputePanelUI(`Paused at ${done}/${total} · Press Yellow Resume to continue`);
+    persistProject(proj, true);
+    writeSyncCheckpointSnapshot(true);
+    drawNetwork();
+  }
+
+  // Launch or Resume Training helper
+  async function beginOrResumeTraining(isResume) {
+    const proj = getActiveProject();
+    if (!proj || !proj.network || state.anim) return;
+
+    const manualIn = inputField.value.trim();
+    const manualOut = expectedOutputField.value.trim();
+
+    if (!isResume && manualIn && manualOut) {
+      const existingIdx = proj.sessionPairs.findIndex(
+        (p) => p.inputRaw.toLowerCase() === manualIn.toLowerCase()
+      );
+      if (existingIdx !== -1) {
+        proj.sessionPairs[existingIdx] = { inputRaw: manualIn, outputRaw: manualOut };
+      } else {
+        proj.sessionPairs.push({ inputRaw: manualIn, outputRaw: manualOut });
+      }
+    }
+
+    setActionButtonsDisabled(true);
+    const allPairs = await ensureEncodedPairsAsync(proj);
+    if (allPairs.length === 0) {
+      setActionButtonsDisabled(false);
+      showPredictionResult(
+        {
+          modeLabel: 'Training',
+          predictedLabel: 'Enter Input and Expected Output (or upload JSON/CSV)',
+          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+          hasExpected: false,
+          isCorrect: null,
+        },
+        false
+      );
+      return;
+    }
+
+    proj.inTestingArea = false;
+    proj.validationReport = null;
+    proj.trainingStatus = 'running';
+    renderValidationReport(proj);
+
+    const { trainPairs, valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+    const queue = trainPairs.length > 0 ? trainPairs : allPairs;
+    const valQueue = valPairs.length > 0 ? valPairs : allPairs;
+
+    const total = queue.length;
+    const numWeightLayers = proj.network.layerSizes.length - 1;
+    const isBatched = total > 100;
+    const batchSize = isBatched ? Math.min(48, Math.max(4, Math.ceil(total / 200))) : 1;
+
+    let forwardDur;
+    let backwardDur;
+    if (isBatched) {
+      forwardDur = Math.max(70, numWeightLayers * 45);
+      backwardDur = Math.max(85, numWeightLayers * 55);
+    } else if (total > 40) {
+      forwardDur = Math.max(90, numWeightLayers * 60);
+      backwardDur = Math.max(110, numWeightLayers * 75);
+    } else if (total > 15) {
+      forwardDur = Math.max(140, numWeightLayers * 95);
+      backwardDur = Math.max(170, numWeightLayers * 115);
+    } else if (total > 1) {
+      forwardDur = Math.max(240, numWeightLayers * 170);
+      backwardDur = Math.max(290, numWeightLayers * 200);
+    } else {
+      forwardDur = Math.max(420, numWeightLayers * 320);
+      backwardDur = Math.max(500, numWeightLayers * 380);
+    }
+    const epochsPerQuestion = total === 1 ? 90 : 6;
+
+    const queueKeySet = new Set(
+      queue.map((p) => `${p.inputRaw.toLowerCase()}==>${p.outputRaw.toLowerCase()}`)
+    );
+    const keepExistingWeights = Boolean(proj.hasTrained);
+    const priorMemoryVecs = keepExistingWeights
+      ? encodeLearnedMemoryPairs(proj, queueKeySet, 40)
+      : [];
+    const combinedVocab =
+      priorMemoryVecs.length > 0 ? allPairs.concat(priorMemoryVecs) : allPairs;
+
+    let resumeQIdx = 0;
+    let resumeProcessed = 0;
+    if (isResume && proj.trainingProgress) {
+      resumeQIdx = Math.min(total - 1, Math.max(0, proj.trainingProgress.qIdx || 0));
+      resumeProcessed = Math.min(total, proj.trainingProgress.processedCount || resumeQIdx);
+    } else {
+      // Keep previously trained weights & biases intact when retraining or adding another file
+      if (!keepExistingWeights) {
+        proj.network.resetAdamState();
+      }
+      proj.epochHistory = [];
+      recordEpochHistoryPoint(proj, valQueue, combinedVocab, 0);
+      proj.trainingProgress = {
+        mode: isBatched ? 'batch' : 'interactive',
+        qIdx: 0,
+        total,
+        processedCount: 0,
+      };
+    }
+
+    if (!isResume) {
+      state.chartTab = 'output';
+    }
+    renderSidebarOutputChart(proj);
+
+    const anim = {
+      type: 'train',
+      mode: isBatched ? 'batch' : 'interactive',
+      phase: 'forward',
+      startTime: performance.now(),
+      queue,
+      valQueue,
+      allVocab: combinedVocab,
+      keepExistingWeights,
+      priorReplay: priorMemoryVecs.slice(0, 12),
+      consolidationExtra: priorMemoryVecs.slice(0, 40),
+      qIdx: resumeQIdx,
+      batchSize,
+      batchEnd: Math.min(total, resumeQIdx + batchSize),
+      forwardDur,
+      backwardDur,
+      epochsPerQuestion,
+      workerPending: false,
+      workerError: null,
+      workerProgress: total > 0 ? resumeProcessed / total : 0,
+      syncedCompleted: resumeProcessed,
+      latestMse: proj.trainingProgress?.mse ?? null,
+      consolidated: false,
+    };
+
+    state.anim = anim;
+    updateResumeButtonsUI(proj);
+    renderProjectsList();
+    updateSyncedCompletionUI(resumeProcessed, total);
+    persistProject(proj, true);
+    writeSyncCheckpointSnapshot(false);
+
+    applyActiveQuestionToSidebar(
+      proj,
+      queue[resumeQIdx],
+      resumeQIdx,
+      total,
+      'train',
+      isResume
+        ? `Resumed at ${resumeQIdx + 1}/${total} · ${computePool.activeWorkerCount} CPU Workers`
+        : isBatched
+          ? `${computePool.activeWorkerCount} CPU Workers · Batch ${batchSize}`
+          : 'Forward pass'
+    );
+
+    updateComputePanelUI(
+      isBatched
+        ? `Training ${total} items (batch ${batchSize}) on ${computePool.activeWorkerCount} CPU Workers · Anim 60fps`
+        : `Training ${total} items 1-by-1 on CPU Worker · Anim 60fps`
+    );
+
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  /** Runs a single live epoch for the Auto-Adjust Segment workflow across background CPU workers. */
+  async function dispatchAutoAdjustEpoch(proj, anim) {
+    const ep = anim.epoch;
+    const total = anim.queue.length;
+    try {
+      let weightMetrics;
+      let evalMetrics;
+
+      if (total <= 240) {
+        const res = await computePool.runTask('train_epoch_step', {
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          adamState: proj.network.exportAdamState(),
+          resetAdam: ep === 1,
+          trainPairs: anim.queue,
+          evalPairs: anim.valQueue,
+          vocab: anim.allVocab,
+          outputCount: proj.outputCount,
+          tolerance: proj.tolerance,
+          subSteps: total <= 40 ? 24 : 15,
+          learningRate: 0.068,
+        });
+        if (state.anim !== anim) return;
+        applyWorkerNetworkState(proj, res);
+        weightMetrics = res.weightMetrics;
+        evalMetrics = res.evalMetrics;
+      } else {
+        if (ep === 1) proj.network.resetAdamState();
+        const sampleCap = Math.min(total, 260);
+        const stride = Math.max(1, Math.floor(total / sampleCap));
+        for (let sub = 0; sub < 8; sub++) {
+          if (state.anim !== anim) return;
+          const offset = (ep * 3 + sub) % stride;
+          const sample = [];
+          for (let i = offset; i < total && sample.length < sampleCap; i += stride) {
+            sample.push(anim.queue[i]);
+          }
+          const shardResults = await computePool.runShards(
+            'compute_grad_shard',
+            sample,
+            (shardPairs) => ({
+              layerSizes: proj.network.layerSizes.slice(),
+              precisionBits: proj.precisionBits,
+              masterWeights: proj.network.masterWeights,
+              masterBiases: proj.network.masterBiases,
+              shardPairs,
+            })
+          );
+          if (state.anim !== anim) return;
+          const { sumW, sumB, totalCount } = sumWorkerGradientShards(shardResults);
+          if (sumW && totalCount > 0) {
+            proj.network.applyAccumulatedGradients(sumW, sumB, totalCount, 0.062, sub < 7);
+            if (sub === 7) state.renderRevision += 1;
+          }
+        }
+        weightMetrics = computeWeightMetrics(proj.network);
+        evalMetrics = evaluateNetworkDataset(
+          proj.network,
+          anim.valQueue,
+          anim.allVocab,
+          proj.outputCount,
+          proj.tolerance
+        );
+      }
+
+      if (state.anim !== anim) return;
+      anim.latestEval = evalMetrics;
+      anim.latestWM = weightMetrics;
+      anim.latestMse = evalMetrics.mse;
+
+      const archLabel = proj.network.layerSizes.join('-');
+      if (!Array.isArray(proj.epochHistory)) proj.epochHistory = [];
+      proj.epochHistory.push({
+        epoch: ep,
+        accuracyPct: evalMetrics.accuracyPct,
+        mse: evalMetrics.mse,
+        avgWeightMag: weightMetrics.meanAbsWeight,
+        archLabel,
+      });
+
+      const lastPair = anim.valQueue[anim.valQueue.length - 1] || anim.queue[anim.queue.length - 1];
+      const previewOut = roundVec(proj.network.forward(lastPair.inputVec).output, 3);
+      proj.lastResult = {
+        modeLabel: `Auto-Adjust Epoch ${ep} / ${anim.totalEpochs}`,
+        predictedLabel: `Acc ${evalMetrics.accuracyPct}% · [${archLabel}]`,
+        rawVector: previewOut,
+        expectedVector: roundVec(lastPair.targetVec, 3),
+        inputRaw: lastPair.inputRaw,
+        expectedRaw: lastPair.outputRaw,
+        hasExpected: false,
+        isCorrect: null,
+        note: `MSE ${evalMetrics.mse.toFixed(4)} · Avg |W| ${weightMetrics.meanAbsWeight.toFixed(2)}`,
+      };
+
+      updateSyncedCompletionUI(ep, anim.totalEpochs);
+      updateSegmentDashboardUI(proj, {
+        epoch: ep,
+        totalEpochs: anim.totalEpochs,
+        accuracyPct: evalMetrics.accuracyPct,
+        mse: evalMetrics.mse,
+        avgWeightMag: weightMetrics.meanAbsWeight,
+        archLabel,
+      });
+      renderSidebarOutputChart(proj);
+      persistProject(proj, false);
+    } catch (err) {
+      if (state.anim === anim) {
+        anim.workerError = err?.message || 'Epoch auto-adjust error';
+      }
+    } finally {
+      if (state.anim === anim) {
+        anim.workerPending = false;
+      }
+    }
+  }
+
+  /** Completes the Auto-Adjust Segment epoch loop, saves telemetry, and enters the Testing Area. */
+  function finalizeAutoAdjustTraining(proj, anim, now) {
+    const finalWM = anim.latestWM || computeWeightMetrics(proj.network);
+    const finalEval =
+      anim.latestEval ||
+      evaluateNetworkDataset(
+        proj.network,
+        anim.valQueue,
+        anim.allVocab,
+        proj.outputCount,
+        proj.tolerance
+      );
+
+    proj.autoAdjustSummary = {
+      prevSizes: anim.prevSizes,
+      nextSizes: anim.nextSizes,
+      reason: anim.adjReason,
+      accuracyPct: finalEval.accuracyPct,
+      mse: finalEval.mse,
+      avgWeightMag: finalWM.meanAbsWeight,
+      epochsRun: anim.totalEpochs,
+    };
+    updateSegmentDashboardUI(proj);
+    completeTrainingAndContinue(proj, anim, now);
+  }
+
+  /** Inspects weights & accuracy, adjusts hidden segment geometry, and trains epoch-by-epoch live. */
+  async function startAutoAdjustSegmentTraining() {
+    const proj = getActiveProject();
+    if (!proj || !proj.network || state.anim) return;
+
+    setActionButtonsDisabled(true);
+    const allPairs = await ensureEncodedPairsAsync(proj);
+    if (allPairs.length === 0) {
+      setActionButtonsDisabled(false);
+      if (segmentAdjustNote) {
+        segmentAdjustNote.textContent = 'Upload JSON/CSV or enter Input & Expected Output first';
+      }
+      showPredictionResult(
+        {
+          modeLabel: 'Auto-Adjust Segment',
+          predictedLabel: 'Upload JSON/CSV or enter Input and Output first',
+          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+          hasExpected: false,
+          isCorrect: null,
+        },
+        false
+      );
+      return;
+    }
+
+    const { trainPairs, valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+    const queue = trainPairs.length > 0 ? trainPairs : allPairs;
+    const valQueue = valPairs.length > 0 ? valPairs : allPairs;
+
+    const prevWM = computeWeightMetrics(proj.network);
+    const prevEval = evaluateNetworkDataset(
+      proj.network,
+      valQueue,
+      allPairs,
+      proj.outputCount,
+      proj.tolerance
+    );
+
+    const adj = recommendSegmentAdjustment({
+      layerSizes: proj.network.layerSizes.slice(),
+      precisionBits: proj.precisionBits,
+      weightMetrics: prevWM,
+      evalMetrics: prevEval,
+      datasetSize: queue.length,
+      samplePairCount: allPairs.length,
+    });
+
+    if (adj.changed) {
+      proj.hiddenLayerCount = adj.nextHiddenLayerCount;
+      proj.hiddenCounts = adj.nextHiddenCounts.slice();
+      proj.network = new NeuralNetwork(adj.nextLayerSizes, proj.precisionBits);
+      hiddenLayersEl.value = String(proj.hiddenLayerCount);
+      renderHiddenLayerInputs(proj);
+      computeLayout();
+    } else if (adj.reinitNeeded) {
+      for (let l = 0; l < proj.network.masterWeights.length; l++) {
+        for (let j = 0; j < proj.network.masterWeights[l].length; j++) {
+          for (let i = 0; i < proj.network.masterWeights[l][j].length; i++) {
+            proj.network.masterWeights[l][j][i] *= 0.65;
+          }
+        }
+      }
+      proj.network.resetAdamState();
+      proj.network.applyPrecision(proj.precisionBits);
+    } else {
+      proj.network.resetAdamState();
+    }
+
+    const initWM = computeWeightMetrics(proj.network);
+    const initEval = evaluateNetworkDataset(
+      proj.network,
+      valQueue,
+      allPairs,
+      proj.outputCount,
+      proj.tolerance
+    );
+
+    proj.inTestingArea = false;
+    proj.validationReport = null;
+    proj.trainingStatus = 'running';
+    proj.epochHistory = [
+      {
+        epoch: 0,
+        accuracyPct: initEval.accuracyPct,
+        mse: initEval.mse,
+        avgWeightMag: initWM.meanAbsWeight,
+        archLabel: proj.network.layerSizes.join('-'),
+      },
+    ];
+    state.chartTab = 'epochs';
+
+    const totalEpochs = 20;
+    const numWeightLayers = proj.network.layerSizes.length - 1;
+    const anim = {
+      type: 'auto_adjust',
+      mode: 'epoch',
+      phase: 'forward',
+      startTime: performance.now(),
+      epoch: 1,
+      totalEpochs,
+      forwardDur: Math.max(105, numWeightLayers * 60),
+      backwardDur: Math.max(130, numWeightLayers * 75),
+      queue,
+      valQueue,
+      allVocab: allPairs,
+      prevSizes: adj.prevLayerSizes,
+      nextSizes: adj.nextLayerSizes,
+      adjReason: adj.reason,
+      latestEval: initEval,
+      latestWM: initWM,
+      latestMse: initEval.mse,
+      workerPending: false,
+      workerError: null,
+    };
+
+    state.anim = anim;
+    renderProjectSizePanel(proj);
+    renderValidationReport(proj);
+    updateSegmentDashboardUI(proj, {
+      epoch: 0,
+      totalEpochs,
+      accuracyPct: initEval.accuracyPct,
+      mse: initEval.mse,
+      avgWeightMag: initWM.meanAbsWeight,
+      archLabel: proj.network.layerSizes.join('-'),
+    });
+    updateSyncedCompletionUI(0, totalEpochs);
+    renderSidebarOutputChart(proj);
+    updateComputePanelUI(
+      `Auto-Adjust: [${adj.prevLayerSizes.join('-')}] → [${adj.nextLayerSizes.join('-')}] · ${totalEpochs} Epochs`
+    );
+    drawNetwork();
+    persistProject(proj, true);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  // New Project Modal Logic
+  function updateNewProjectModalSelection() {
+    const chatbotOnly = Boolean(state.modalChatbotOnly);
+    if (newProjectTitleEl) {
+      newProjectTitleEl.textContent = chatbotOnly
+        ? 'Create Token-Based Chatbot'
+        : 'Create New Project';
+    }
+    if (modalTypeField) {
+      modalTypeField.hidden = chatbotOnly;
+    }
+
+    typeCardButtons.forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.type === state.modalSelectedType);
+    });
+
+    if (state.modalSelectedType === 'chatbot') {
+      if (bestNetworkBox) bestNetworkBox.hidden = chatbotOnly;
+      if (bestNetworkHeaderLabel) bestNetworkHeaderLabel.textContent = 'Token-Based Next-Word Engine';
+      bestArchTag.textContent = 'Word Backoff + Penalty';
+      bestArchReason.textContent =
+        'No neural network layers built: segments raw text into contexts, predicts next words, penalizes mistakes, and chats as Me vs Background.';
+      existingNetworkSection.hidden = true;
+      return;
+    }
+
+    if (bestNetworkBox) bestNetworkBox.hidden = false;
+    if (bestNetworkHeaderLabel) bestNetworkHeaderLabel.textContent = 'Selected Best Neural Network';
+
+    const { spec, bestExisting, bestScore } = selectBestNetworkForType(
+      state.modalSelectedType,
+      state.projects
+    );
+
+    const defaultArch = [spec.inputCount, ...spec.hiddenCounts, spec.outputCount].join('-');
+    bestArchTag.textContent = defaultArch;
+    bestArchReason.textContent = spec.bestReason;
+
+    const showExisting =
+      state.modalSelectedType === 'image' ||
+      state.modalSelectedType === 'image-compress' ||
+      state.projects.length > 0;
+    existingNetworkSection.hidden = !showExisting;
+
+    if (showExisting) {
+      existingNetworkSelect.innerHTML = '';
+
+      if (state.modalSelectedType === 'image-compress') {
+        const compOpt = document.createElement('option');
+        compOpt.value = 'pretrained-image-compress';
+        compOpt.textContent = 'Best Selected: Autoencoder Compressor (16-8-4-8-16 · 4:1 Ratio)';
+        existingNetworkSelect.appendChild(compOpt);
+
+        if (bestExisting && bestScore > 0) {
+          const opt = document.createElement('option');
+          opt.value = `existing:${bestExisting.id}`;
+          opt.textContent = `Existing Project: ${bestExisting.name} (${getLayerSizes(bestExisting).join('-')})`;
+          existingNetworkSelect.appendChild(opt);
+        }
+
+        const freshOpt = document.createElement('option');
+        freshOpt.value = 'fresh-best';
+        freshOpt.textContent = `New Best Architecture (${defaultArch} · Fresh Weights)`;
+        existingNetworkSelect.appendChild(freshOpt);
+        existingNetworkSelect.selectedIndex = 0;
+      } else if (state.modalSelectedType === 'image') {
+        const bestIsExistingProj = Boolean(
+          bestExisting && bestExisting.projectType === 'image' && bestExisting.hasTrained
+        );
+
+        const pretrainedOpt = document.createElement('option');
+        pretrainedOpt.value = 'pretrained-image';
+        pretrainedOpt.textContent = bestIsExistingProj
+          ? 'Existing Pretrained Image Base (9-6-4-3 · Circle / Cross / Line)'
+          : 'Best Selected: Existing Pretrained Image Base (9-6-4-3 · Circle / Cross / Line)';
+        existingNetworkSelect.appendChild(pretrainedOpt);
+
+        if (bestExisting && bestScore > 0) {
+          const existingSizes = getLayerSizes(bestExisting).join('-');
+          const bestProjOpt = document.createElement('option');
+          bestProjOpt.value = `existing:${bestExisting.id}`;
+          bestProjOpt.textContent = bestIsExistingProj
+            ? `Best Existing Project: ${bestExisting.name} (${existingSizes})`
+            : `Existing Project: ${bestExisting.name} (${existingSizes})`;
+          if (bestIsExistingProj) {
+            existingNetworkSelect.insertBefore(bestProjOpt, pretrainedOpt);
+          } else {
+            existingNetworkSelect.appendChild(bestProjOpt);
+          }
+        }
+
+        for (const p of state.projects) {
+          if (bestExisting && p.id === bestExisting.id) continue;
+          const opt = document.createElement('option');
+          opt.value = `existing:${p.id}`;
+          opt.textContent = `Existing Project: ${p.name} (${getLayerSizes(p).join('-')})`;
+          existingNetworkSelect.appendChild(opt);
+        }
+
+        const freshOpt = document.createElement('option');
+        freshOpt.value = 'fresh-best';
+        freshOpt.textContent = `New Best Architecture (${defaultArch} · Fresh Weights)`;
+        existingNetworkSelect.appendChild(freshOpt);
+
+        existingNetworkSelect.selectedIndex = 0;
+      } else {
+        const freshOpt = document.createElement('option');
+        freshOpt.value = 'fresh-best';
+        freshOpt.textContent = `Auto-Select Best Architecture (${defaultArch} · Recommended)`;
+        existingNetworkSelect.appendChild(freshOpt);
+
+        if (bestExisting && bestScore > 0) {
+          const opt = document.createElement('option');
+          opt.value = `existing:${bestExisting.id}`;
+          opt.textContent = `Use Existing Network: ${bestExisting.name} (${getLayerSizes(bestExisting).join('-')})`;
+          existingNetworkSelect.appendChild(opt);
+        }
+        for (const p of state.projects) {
+          if (bestExisting && p.id === bestExisting.id) continue;
+          const opt = document.createElement('option');
+          opt.value = `existing:${p.id}`;
+          opt.textContent = `Use Existing Network: ${p.name} (${getLayerSizes(p).join('-')})`;
+          existingNetworkSelect.appendChild(opt);
+        }
+      }
+
+      syncSelectedSourceInfo();
+    }
+  }
+
+  function syncSelectedSourceInfo() {
+    const val = existingNetworkSelect.value;
+    const spec = NETWORK_TYPE_SPECS[state.modalSelectedType] || NETWORK_TYPE_SPECS.text;
+    const defaultArch = [spec.inputCount, ...spec.hiddenCounts, spec.outputCount].join('-');
+
+    if (val === 'pretrained-image') {
+      bestArchTag.textContent = '9-6-4-3 (Existing)';
+      bestArchReason.textContent =
+        'Selected best existing image neural network (9 pixel inputs -> 6 & 4 feature layers -> 3 output classes).';
+    } else if (val === 'pretrained-image-compress') {
+      bestArchTag.textContent = '16-8-4-8-16 (4:1 Compress)';
+      bestArchReason.textContent =
+        'Autoencoder compressor: shrinks 4x4 pixel grid into 4 latent units and reconstructs the image cleanly.';
+    } else if (val && val.startsWith('existing:')) {
+      const id = val.slice('existing:'.length);
+      const p = state.projects.find((item) => item.id === id);
+      if (p) {
+        bestArchTag.textContent = `${getLayerSizes(p).join('-')} (Existing)`;
+        bestArchReason.textContent = `Reusing existing neural network weights & structure from "${p.name}".`;
+      }
+    } else {
+      bestArchTag.textContent = defaultArch;
+      bestArchReason.textContent = spec.bestReason;
+    }
+  }
+
+  function openNewProjectModal() {
+    if (state.anim) return;
+    state.modalChatbotOnly = false;
+    state.modalSelectedType = 'text';
+    newProjectNameInput.value = `Project ${state.nextProjectNum}`;
+    updateNewProjectModalSelection();
+    newProjectModal.hidden = false;
+    newProjectNameInput.focus();
+    newProjectNameInput.select();
+  }
+
+  function openNewChatbotModal() {
+    if (state.anim) return;
+    state.modalChatbotOnly = true;
+    state.modalSelectedType = 'chatbot';
+    newProjectNameInput.value = `Token Chatbot ${state.nextProjectNum}`;
+    updateNewProjectModalSelection();
+    newProjectModal.hidden = false;
+    newProjectNameInput.focus();
+    newProjectNameInput.select();
+  }
+
+  function closeNewProjectModal() {
+    newProjectModal.hidden = true;
+  }
+
+  function openDeleteConfirmModal(proj) {
+    state.pendingDeleteProjectId = proj.id;
+    deleteTargetName.textContent = `Project: "${proj.name}"`;
+    deleteConfirmModal.hidden = false;
+  }
+
+  function closeDeleteConfirmModal() {
+    state.pendingDeleteProjectId = null;
+    deleteConfirmModal.hidden = true;
+  }
+
+  function openClearWeightsModal() {
+    const proj = getActiveProject();
+    if (!proj || state.anim || !clearWeightsModal) return;
+    if (clearWeightsDesc) {
+      clearWeightsDesc.textContent = isChatbotProject(proj)
+        ? `All saved token word scores and penalty history in "${proj.name}" will be cleared. Your uploaded files stay saved.`
+        : `All saved neural weights, biases, and learned training memory in "${proj.name}" will be reset. Your uploaded files stay saved.`;
+    }
+    clearWeightsModal.hidden = false;
+  }
+
+  function closeClearWeightsModal() {
+    if (clearWeightsModal) clearWeightsModal.hidden = true;
+  }
+
+  function performClearModelWeights() {
+    const proj = getActiveProject();
+    closeClearWeightsModal();
+    if (!proj || state.anim) return;
+
+    if (isChatbotProject(proj)) {
+      const plan = resolveNgramCyclePlan(proj.chatbotOrderMode || proj.chatbotOrder || 'all5', proj.chatbotProgressive);
+      proj.chatbotModel = new TokenChatbotModel({
+        orderMode: plan.modeKey,
+        maxOrder: plan.maxOrder,
+        progressiveCycles: plan.progressive,
+        penaltyRule: proj.chatbotPenaltyRule || 'standard',
+      });
+      proj.hasTrained = false;
+      proj.trainingStatus = 'idle';
+      proj.trainingProgress = null;
+      proj.chatbotLastStep = null;
+      proj.lastResult = null;
+      DB.clearSyncRecovery();
+      syncUIFromProject(proj);
+      renderChatbotDashboardUI(proj, 'Cleared all token weights & penalties · Ready to train fresh');
+      persistProject(proj, true);
+      return;
+    }
+
+    rebuildActiveNetwork();
+  }
+
+  // Modal Event Handlers
+  typeCardButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.modalSelectedType = btn.dataset.type || 'text';
+      updateNewProjectModalSelection();
+    });
+  });
+
+  existingNetworkSelect.addEventListener('change', syncSelectedSourceInfo);
+  cancelNewProjectBtn.addEventListener('click', closeNewProjectModal);
+
+  confirmNewProjectBtn.addEventListener('click', () => {
+    const rawName = newProjectNameInput.value.trim();
+    const projectName = rawName || `Project ${state.nextProjectNum}`;
+    state.nextProjectNum += 1;
+
+    const selectedType = state.modalSelectedType;
+    const sourceVal =
+      selectedType === 'chatbot' || existingNetworkSection.hidden
+        ? 'fresh-best'
+        : existingNetworkSelect.value;
+
+    let newProj;
+    if (selectedType === 'chatbot') {
+      newProj = createProjectObject(projectName, { projectType: 'chatbot' });
+    } else if (sourceVal === 'pretrained-image-compress') {
+      const comp = createPretrainedImageCompressionNetwork();
+      newProj = createProjectObject(projectName, {
+        projectType: 'image-compress',
+        inputCount: 16,
+        hiddenLayerCount: 3,
+        hiddenCounts: [8, 4, 8],
+        outputCount: 16,
+        network: comp.network,
+        sessionPairs: comp.sessionPairs,
+        hasTrained: true,
+        trainingStatus: 'completed',
+        inputValue: comp.sessionPairs[0].inputRaw,
+        expectedOutputValue: comp.sessionPairs[0].outputRaw,
+        lastResult: {
+          modeLabel: 'Autoencoder Compression Base',
+          predictedLabel: '4:1 Bottleneck (16 -> 4 -> 16) Ready',
+          rawVector: encodeTextToVector(comp.sessionPairs[0].inputRaw, 16, { isTarget: true }).vector,
+          hasExpected: false,
+          isCorrect: null,
+          note: 'Upload an image or Test to view reconstruction & PSNR',
+        },
+      });
+    } else if (sourceVal === 'pretrained-image') {
+      const pre = createPretrainedImageNetwork();
+      newProj = createProjectObject(projectName, {
+        projectType: 'image',
+        inputCount: 9,
+        hiddenLayerCount: 2,
+        hiddenCounts: [6, 4],
+        outputCount: 3,
+        network: pre.network,
+        sessionPairs: pre.sessionPairs,
+        hasTrained: true,
+        trainingStatus: 'completed',
+        inputValue: pre.sessionPairs[0].inputRaw,
+        expectedOutputValue: pre.sessionPairs[0].outputRaw,
+        lastResult: {
+          modeLabel: 'Existing Image Model',
+          predictedLabel: 'Pretrained 9-6-4-3 ready (circle, cross, line)',
+          rawVector: [0, 0, 0],
+          hasExpected: false,
+          isCorrect: null,
+          note: 'Upload an image to Test or Train',
+        },
+      });
+    } else if (sourceVal.startsWith('existing:')) {
+      const srcId = sourceVal.slice('existing:'.length);
+      const src = state.projects.find((p) => p.id === srcId);
+      if (src) {
+        newProj = createProjectObject(projectName, {
+          projectType: selectedType,
+          inputCount: src.inputCount,
+          hiddenLayerCount: src.hiddenLayerCount,
+          hiddenCounts: src.hiddenCounts.slice(),
+          outputCount: src.outputCount,
+          network: cloneNetwork(src.network),
+          sessionPairs: src.sessionPairs,
+          hasTrained: src.hasTrained,
+          trainingStatus: src.hasTrained ? 'completed' : 'idle',
+          precisionBits: src.precisionBits,
+          inputValue: src.inputValue,
+          expectedOutputValue: src.expectedOutputValue,
+        });
+      }
+    }
+
+    if (!newProj) {
+      newProj = createProjectObject(projectName, { projectType: selectedType });
+    }
+
+    state.projects.unshift(newProj);
+    closeNewProjectModal();
+    persistProject(newProj, true);
+    persistAppMeta();
+    switchProject(newProj.id);
+  });
+
+  cancelDeleteBtn.addEventListener('click', closeDeleteConfirmModal);
+
+  confirmDeleteBtn.addEventListener('click', () => {
+    const targetId = state.pendingDeleteProjectId;
+    closeDeleteConfirmModal();
+    if (!targetId) return;
+
+    const idx = state.projects.findIndex((p) => p.id === targetId);
+    if (idx === -1) return;
+
+    state.projects.splice(idx, 1);
+    DB.deleteProjectRecord(targetId);
+
+    const rec = DB.loadSyncRecovery();
+    if (rec && rec.projectId === targetId) {
+      DB.clearSyncRecovery();
+    }
+
+    if (state.activeProjectId === targetId) {
+      if (state.projects.length > 0) {
+        const nextProj = state.projects[Math.min(idx, state.projects.length - 1)];
+        switchProject(nextProj.id);
+      } else {
+        state.activeProjectId = null;
+        persistAppMeta();
+        syncUIFromProject(null);
+      }
+    } else {
+      renderProjectsList();
+    }
+  });
+
+  // Top Bar Controls (with 20 MB Cap enforcement)
+  inputNeuronsEl.addEventListener('input', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    const nextVal = clampInt(inputNeuronsEl.value, 1, 64, proj.inputCount);
+    const proposed = [nextVal, ...proj.hiddenCounts.slice(0, proj.hiddenLayerCount), proj.outputCount];
+    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
+      inputNeuronsEl.value = String(proj.inputCount);
+      return;
+    }
+    proj.inputCount = nextVal;
+    rebuildActiveNetwork();
+  });
+  inputNeuronsEl.addEventListener('blur', () => {
+    const proj = getActiveProject();
+    if (proj) inputNeuronsEl.value = String(proj.inputCount);
+  });
+
+  hiddenLayersEl.addEventListener('input', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    const nextVal = clampInt(hiddenLayersEl.value, 0, 8, proj.hiddenLayerCount);
+    const nextHidden = [];
+    for (let i = 0; i < nextVal; i++) {
+      nextHidden.push(proj.hiddenCounts[i] !== undefined ? proj.hiddenCounts[i] : 4);
+    }
+    const proposed = [proj.inputCount, ...nextHidden, proj.outputCount];
+    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
+      hiddenLayersEl.value = String(proj.hiddenLayerCount);
+      return;
+    }
+    proj.hiddenLayerCount = nextVal;
+    for (let i = 0; i < nextVal; i++) {
+      if (proj.hiddenCounts[i] === undefined) proj.hiddenCounts[i] = 4;
+    }
+    renderHiddenLayerInputs(proj);
+    rebuildActiveNetwork();
+  });
+  hiddenLayersEl.addEventListener('blur', () => {
+    const proj = getActiveProject();
+    if (proj) hiddenLayersEl.value = String(proj.hiddenLayerCount);
+  });
+
+  outputNeuronsEl.addEventListener('input', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    const nextVal = clampInt(outputNeuronsEl.value, 1, 64, proj.outputCount);
+    const proposed = [proj.inputCount, ...proj.hiddenCounts.slice(0, proj.hiddenLayerCount), nextVal];
+    if (!validateArchitectureWithinCap(proj, proposed, proj.precisionBits)) {
+      outputNeuronsEl.value = String(proj.outputCount);
+      return;
+    }
+    proj.outputCount = nextVal;
+    rebuildActiveNetwork();
+  });
+  outputNeuronsEl.addEventListener('blur', () => {
+    const proj = getActiveProject();
+    if (proj) outputNeuronsEl.value = String(proj.outputCount);
+  });
+
+  toggleWeightsBtn.addEventListener('click', () => {
+    state.showWeightsBias = !state.showWeightsBias;
+    toggleWeightsBtn.setAttribute('aria-pressed', String(state.showWeightsBias));
+    const strong = toggleWeightsBtn.querySelector('strong');
+    if (strong) {
+      strong.textContent = state.showWeightsBias ? 'Shown' : 'Hidden';
+    }
+    drawNetwork();
+  });
+
+  downloadModelBtn.addEventListener('click', async () => {
+    const proj = getActiveProject();
+    if (!proj || !proj.hasTrained) return;
+
+    if (isChatbotProject(proj)) {
+      const payload = {
+        kind: 'chatbot-model',
+        projectType: 'chatbot',
+        projectName: proj.name,
+        exportedAt: new Date().toISOString(),
+        chatbotState: proj.chatbotModel.exportState(),
+        segmentCount: proj.chatbotSegments?.length || 0,
+      };
+      const jsonStr = JSON.stringify(payload, null, 2);
+      if (jsonStr.length > MAX_CHATBOT_BYTES) {
+        if (cbLiveStatus) cbLiveStatus.textContent = 'Chatbot model exceeds 20 MB cap.';
+        return;
+      }
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const slug = proj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      link.href = url;
+      link.download = `${slug}-token-chatbot.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const allPairs = await ensureEncodedPairsAsync(proj);
+    const priorMem = encodeLearnedMemoryPairs(proj, null, 240);
+    const payload = exportNetworkModel(proj.network, {
+      projectName: proj.name,
+      projectType: proj.projectType,
+      bits: proj.precisionBits || 16,
+      trainedPairs: priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs,
+    });
+    const jsonStr = JSON.stringify(payload, null, 2);
+    if (jsonStr.length > MAX_MODEL_BYTES) {
+      sizeLimitAlert.hidden = false;
+      sizeLimitAlert.textContent = 'Model file exceeds 20.00 MB limit — lower precision or dataset size.';
+      return;
+    }
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const slug = proj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    link.href = url;
+    link.download = `${slug}-neural-network.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  precisionBitsSelect.addEventListener('change', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    const nextBits = Number(precisionBitsSelect.value) || 16;
+    if (!validateArchitectureWithinCap(proj, proj.network.layerSizes, nextBits)) {
+      precisionBitsSelect.value = String(proj.precisionBits);
+      return;
+    }
+    const prevStats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    proj.precisionBits = nextBits;
+    proj.network.setPrecision(proj.precisionBits);
+    const nextStats = computeNetworkStorageStats(
+      proj.network,
+      proj.precisionBits,
+      getProjectExportMeta(proj)
+    );
+    proj.lastSizeDelta = {
+      kind: 'precision',
+      dNeurons: 0,
+      dBiases: 0,
+      dWeights: 0,
+      dRawBytes: nextStats.rawBytes - prevStats.rawBytes,
+      dDownloadBytes: nextStats.downloadBytes - prevStats.downloadBytes,
+      bits: proj.precisionBits,
+    };
+    renderProjectSizePanel(proj);
+    persistProject(proj, true);
+    drawNetwork();
+  });
+
+  toggleLeftSidebarBtn.addEventListener('click', () => {
+    state.leftSidebarOpen = !state.leftSidebarOpen;
+    body.classList.toggle('left-sidebar-open', state.leftSidebarOpen);
+    toggleLeftSidebarBtn.setAttribute('aria-expanded', String(state.leftSidebarOpen));
+    leftSidebar.setAttribute('aria-hidden', String(!state.leftSidebarOpen));
+  });
+
+  toggleSidebarBtn.addEventListener('click', () => {
+    state.sidebarOpen = !state.sidebarOpen;
+    body.classList.toggle('sidebar-open', state.sidebarOpen);
+    toggleSidebarBtn.setAttribute('aria-expanded', String(state.sidebarOpen));
+    sidebar.setAttribute('aria-hidden', String(!state.sidebarOpen));
+  });
+
+  newProjectBtn.addEventListener('click', openNewProjectModal);
+  if (newChatbotBtn) newChatbotBtn.addEventListener('click', openNewChatbotModal);
+  emptyCreateBtn.addEventListener('click', openNewProjectModal);
+
+  newModelBtn.addEventListener('click', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    if (proj.hasTrained) {
+      openClearWeightsModal();
+    } else {
+      rebuildActiveNetwork();
+    }
+  });
+
+  if (clearWeightsBtn) clearWeightsBtn.addEventListener('click', openClearWeightsModal);
+  if (cbClearWeightsBtn) cbClearWeightsBtn.addEventListener('click', openClearWeightsModal);
+  if (cancelClearWeightsBtn) cancelClearWeightsBtn.addEventListener('click', closeClearWeightsModal);
+  if (confirmClearWeightsBtn) confirmClearWeightsBtn.addEventListener('click', performClearModelWeights);
+
+  validationSplitSelect.addEventListener('change', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    proj.validationSplit = validationSplitSelect.value;
+    renderDatasetSummary(proj, { forceRebuild: true });
+    persistProject(proj, true);
+  });
+
+  validationToleranceSelect.addEventListener('change', async () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    proj.tolerance = validationToleranceSelect.value;
+    if (proj.validationReport && proj.hasTrained) {
+      const allPairs = await ensureEncodedPairsAsync(proj);
+      const { valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+      const targetPairs = valPairs.length > 0 ? valPairs : allPairs;
+      const compactVocab = deduplicateVocab(allPairs);
+      const shardResults = await computePool.runShards(
+        'validate_shard',
+        targetPairs,
+        (valShard) => ({
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          valShard,
+          vocab: compactVocab,
+          outputCount: proj.outputCount,
+          tolerance: proj.tolerance,
+        })
+      );
+      const rows = [];
+      let passed = 0;
+      let sumRmse = 0;
+      let rmseCount = 0;
+      for (const s of shardResults) {
+        rows.push(...s.rows);
+        passed += s.passed;
+        sumRmse += s.sumRmse;
+        rmseCount += s.rmseCount;
+      }
+      proj.validationReport = {
+        ...proj.validationReport,
+        total: rows.length,
+        passed,
+        avgRmse: rmseCount > 0 ? (sumRmse / rmseCount).toFixed(3) : '0.000',
+        tolerance: proj.tolerance,
+        rows,
+      };
+      renderValidationReport(proj);
+    }
+    persistProject(proj, true);
+  });
+
+  autoTestCheckbox.addEventListener('change', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    proj.autoTestAfterTraining = autoTestCheckbox.checked;
+    persistProject(proj, true);
+  });
+
+  runValidationBtn.addEventListener('click', async () => {
+    const proj = getActiveProject();
+    if (!proj || !proj.network || state.anim) return;
+    setActionButtonsDisabled(true);
+    const allPairs = await ensureEncodedPairsAsync(proj);
+    if (allPairs.length === 0) {
+      setActionButtonsDisabled(false);
+      return;
+    }
+
+    const { valPairs } = splitDatasetForValidation(allPairs, proj.validationSplit);
+    const targetPairs = valPairs.length > 0 ? valPairs : allPairs;
+    const priorMem = encodeLearnedMemoryPairs(proj, null, 120);
+    const fullVocab = priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs;
+
+    startValidationSequence(proj, targetPairs, fullVocab);
+    requestAnimationFrame(runAnimationLoop);
+  });
+
+  imageUploadInput.addEventListener('change', (e) => {
+    const proj = getActiveProject();
+    const file = e.target.files && e.target.files[0];
+    if (!file || !proj) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const count = proj.inputCount;
+        const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
+        const rows = Math.max(1, Math.ceil(count / cols));
+
+        const off = document.createElement('canvas');
+        off.width = cols;
+        off.height = rows;
+        const offCtx = off.getContext('2d');
+        offCtx.drawImage(img, 0, 0, cols, rows);
+
+        const data = offCtx.getImageData(0, 0, cols, rows).data;
+        const pixelNums = [];
+        for (let i = 0; i < count; i++) {
+          const offset = i * 4;
+          const r = data[offset] || 0;
+          const g = data[offset + 1] || 0;
+          const b = data[offset + 2] || 0;
+          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          pixelNums.push((Math.round(lum * 1000) / 1000).toFixed(3));
+        }
+
+        imagePreviewCanvas.width = cols;
+        imagePreviewCanvas.height = rows;
+        const prevCtx = imagePreviewCanvas.getContext('2d');
+        prevCtx.drawImage(off, 0, 0);
+        imagePreviewCanvas.hidden = false;
+
+        const vecStr = pixelNums.join(', ');
+        inputField.value = vecStr;
+        if (proj.projectType === 'image-compress') {
+          expectedOutputField.value = vecStr;
+          proj.expectedOutputValue = vecStr;
+          const outRes = proj.network.forward(pixelNums.map(Number));
+          if (imageReconstructedCanvas) {
+            drawVectorOnCanvas(imageReconstructedCanvas, outRes.output, proj.outputCount);
+          }
+          const cmp = computeCompressionMetrics(
+            proj.network,
+            pixelNums.map(Number),
+            outRes.output,
+            outRes.activations
+          );
+          imageStatusEl.textContent = `${file.name} -> ${count}px · ${cmp.ratio}x compress · PSNR ${cmp.psnr} dB`;
+        } else {
+          imageStatusEl.textContent = `${file.name} -> ${count} pixel numbers`;
+        }
+        updateNumbersPreview();
+        persistProject(proj, true);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+
+  inputField.addEventListener('input', () => {
+    updateNumbersPreview();
+    const proj = getActiveProject();
+    if (proj) persistProject(proj, false);
+  });
+  expectedOutputField.addEventListener('input', () => {
+    updateNumbersPreview();
+    const proj = getActiveProject();
+    if (proj) persistProject(proj, false);
+  });
+
+  fileUploadInput.addEventListener('change', (e) => {
+    const proj = getActiveProject();
+    const file = e.target.files && e.target.files[0];
+    if (!file || !proj) return;
+
+    if (file.size > MAX_MODEL_BYTES) {
+      fileStatusEl.textContent = `File exceeds 20.00 MB limit (${formatByteSize(file.size)}).`;
+      return;
+    }
+
+    fileStatusEl.textContent = `Processing ${file.name} in background worker...`;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const content = String(reader.result || '');
+        const parsed = await computePool.runTask('parse_file', {
+          filename: file.name,
+          content,
+        });
+
+        if (parsed.kind === 'model') {
+          const model = parsed.model;
+          const nn = NeuralNetwork.fromExport(model);
+          const sizes = nn.layerSizes;
+          const modelStats = computeNetworkStorageStats(nn, Number(model.precision?.bits) || 16, {
+            trainedPairs: model.trainedPairs || [],
+          });
+          if (modelStats.exceedsLimit) {
+            fileStatusEl.textContent = 'Model exceeds 20.00 MB limit.';
+            return;
+          }
+
+          proj.projectType = model.projectType || proj.projectType;
+          proj.inputCount = sizes[0];
+          proj.hiddenLayerCount = Math.max(0, sizes.length - 2);
+          proj.hiddenCounts = sizes.slice(1, -1);
+          proj.outputCount = sizes[sizes.length - 1];
+          proj.network = nn;
+          proj.uploadedFileId = null;
+          proj.uploadedSamples = [];
+          proj.encodedPairsCache = null;
+          proj.datasetStats = null;
+          proj.uploadedFileName = `${file.name} (Trained Model)`;
+          proj.sessionPairs = (model.trainedPairs || []).map((p) => ({
+            inputRaw: String(p.input ?? ''),
+            outputRaw: String(p.output ?? ''),
+          }));
+          proj.hasTrained = true;
+          proj.trainingStatus = 'completed';
+          proj.trainingProgress = null;
+          proj.precisionBits = Number(model.precision?.bits) || proj.precisionBits;
+          proj.lastSizeDelta = null;
+          proj.inTestingArea = true;
+          proj.validationReport = null;
+          if (proj.sessionPairs.length > 0) {
+            proj.inputValue = proj.sessionPairs[0].inputRaw;
+            proj.expectedOutputValue = proj.sessionPairs[0].outputRaw;
+          }
+          proj.lastResult = {
+            modeLabel: 'Model Loaded',
+            predictedLabel: `Restored ${sizes.join('-')} (${proj.sessionPairs.length} pairs)`,
+            rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+            hasExpected: false,
+            isCorrect: null,
+            note: 'Ready to Test',
+          };
+          syncUIFromProject(proj);
+          persistProject(proj, true);
+          scrollToTestingArea();
+          return;
+        }
+
+        if (parsed.samples.length === 0) {
+          fileStatusEl.textContent = 'File contained no valid input/output pairs.';
+          return;
+        }
+
+        const projected = computeNetworkStorageStats(proj.network, proj.precisionBits, {
+          projectName: proj.name,
+          projectType: proj.projectType,
+          trainedPairs: parsed.samples,
+        });
+        if (projected.exceedsLimit) {
+          sizeLimitAlert.hidden = false;
+          sizeLimitAlert.textContent = `Blocked: dataset + model (${formatByteSize(projected.downloadBytes)}) exceeds 20.00 MB cap.`;
+          fileStatusEl.textContent = 'Exceeds 20 MB maximum model size cap.';
+          return;
+        }
+
+        const fileRecord = {
+          id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          sizeBytes: file.size || content.length,
+          uploadedAt: Date.now(),
+          samples: parsed.samples,
+          datasetStats: parsed,
+        };
+
+        await DB.saveUploadedFileRecord(fileRecord);
+        state.savedFiles.unshift(fileRecord);
+        attachSavedFileToActiveProject(fileRecord);
+      } catch (err) {
+        fileStatusEl.textContent = err.message || 'Could not parse file.';
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  clearFileBtn.addEventListener('click', () => {
+    const proj = getActiveProject();
+    if (!proj || state.anim) return;
+    proj.uploadedFileId = null;
+    proj.uploadedSamples = [];
+    proj.encodedPairsCache = null;
+    proj.datasetStats = null;
+    proj.uploadedFileName = '';
+    proj.validationReport = null;
+    proj.inTestingArea = false;
+    proj.trainingProgress = null;
+    if (proj.trainingStatus === 'paused') proj.trainingStatus = 'idle';
+    fileUploadInput.value = '';
+    syncUIFromProject(proj);
+    persistProject(proj, true);
+  });
+
+  const handleResumeOrPauseClick = () => {
+    const active = getActiveProject();
+    if (isChatbotProject(active)) {
+      if (state.anim && state.anim.type === 'chatbot_train') {
+        pauseChatbotTraining();
+      } else {
+        startChatbotTraining(true);
+      }
+      return;
+    }
+    if (state.anim && state.anim.type === 'train') {
+      pauseActiveTraining();
+    } else {
+      beginOrResumeTraining(true);
+    }
+  };
+  startBtn.addEventListener('click', () => beginOrResumeTraining(false));
+  resumeBtn.addEventListener('click', handleResumeOrPauseClick);
+  if (cbResumeBtn) cbResumeBtn.addEventListener('click', handleResumeOrPauseClick);
+  topResumeBtn.addEventListener('click', handleResumeOrPauseClick);
+
+  // Token-Based Chatbot Event Listeners
+  if (cbFileUploadInput) {
+    cbFileUploadInput.addEventListener('change', (e) => {
+      const proj = getActiveProject();
+      const file = e.target.files && e.target.files[0];
+      if (!file || !proj || !isChatbotProject(proj)) return;
+      if (file.size > MAX_CHATBOT_BYTES) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = 'File exceeds 20.00 MB cap.';
+        cbFileUploadInput.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const content = String(reader.result || '');
+          if (file.name.toLowerCase().endsWith('.json')) {
+            try {
+              const maybeModel = JSON.parse(content);
+              if (maybeModel && maybeModel.kind === 'chatbot-model' && maybeModel.chatbotState) {
+                proj.chatbotModel = TokenChatbotModel.fromExport(maybeModel.chatbotState);
+                proj.chatbotOrder = proj.chatbotModel.maxOrder;
+                proj.chatbotPenaltyRule = proj.chatbotModel.penaltyRule;
+                proj.uploadedFileName = `${file.name} (Loaded Chatbot)`;
+                proj.hasTrained = true;
+                proj.trainingStatus = 'completed';
+                syncUIFromProject(proj);
+                persistProject(proj, true);
+                cbFileUploadInput.value = '';
+                return;
+              }
+            } catch (_) {
+              // Segment as raw JSON/text below
+            }
+          }
+          await segmentAndAttachRawTextToChatbot(proj, file.name, content, true);
+        } catch (err) {
+          if (cbFileStatusEl) cbFileStatusEl.textContent = err?.message || 'Could not process text file.';
+        } finally {
+          cbFileUploadInput.value = '';
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  if (cbClearFileBtn) {
+    cbClearFileBtn.addEventListener('click', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      proj.uploadedFileId = null;
+      proj.uploadedFileName = '';
+      proj.chatbotRawText = '';
+      proj.chatbotSegments = [];
+      proj.trainingProgress = null;
+      if (proj.trainingStatus === 'paused') proj.trainingStatus = 'idle';
+      if (cbRawTextInput) cbRawTextInput.value = '';
+      syncUIFromProject(proj);
+      persistProject(proj, true);
+    });
+  }
+
+  if (cbApplyTextBtn) {
+    cbApplyTextBtn.addEventListener('click', async () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      const raw = cbRawTextInput ? cbRawTextInput.value.trim() : '';
+      if (!raw) {
+        if (cbFileStatusEl) cbFileStatusEl.textContent = 'Paste some text first.';
+        return;
+      }
+      await segmentAndAttachRawTextToChatbot(proj, 'Pasted Raw Text', raw, false);
+    });
+  }
+
+  if (cbSegmentModeSelect) {
+    cbSegmentModeSelect.addEventListener('change', async () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      proj.chatbotSegmentMode = cbSegmentModeSelect.value || 'sentences';
+      if (proj.chatbotRawText && proj.chatbotRawText.trim()) {
+        await segmentAndAttachRawTextToChatbot(
+          proj,
+          proj.uploadedFileName || 'Raw Text',
+          proj.chatbotRawText,
+          false
+        );
+      } else {
+        persistProject(proj, true);
+      }
+    });
+  }
+
+  if (cbContextOrderSelect) {
+    cbContextOrderSelect.addEventListener('change', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      const val = cbContextOrderSelect.value || 'all5';
+      const defaultProg = val === 'all5' || Number(val) >= 2;
+      const plan = resolveNgramCyclePlan(
+        val,
+        val === 'all5' ? true : Number(val) === 5 ? true : defaultProg
+      );
+      proj.chatbotOrderMode = plan.modeKey;
+      proj.chatbotOrder = plan.maxOrder;
+      proj.chatbotProgressive = plan.progressive;
+      if (proj.chatbotModel) {
+        proj.chatbotModel.maxOrder = plan.maxOrder;
+        proj.chatbotModel.orderMode = plan.modeKey;
+        proj.chatbotModel.progressiveCycles = plan.progressive;
+      }
+      renderChatbotSidebarUI(proj);
+      renderChatbotDashboardUI(proj);
+      persistProject(proj, true);
+    });
+  }
+
+  if (cbProgressiveCyclesCheckbox) {
+    cbProgressiveCyclesCheckbox.addEventListener('change', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      const plan = resolveNgramCyclePlan(
+        proj.chatbotOrderMode || proj.chatbotOrder || 'all5',
+        cbProgressiveCyclesCheckbox.checked
+      );
+      proj.chatbotOrder = plan.maxOrder;
+      proj.chatbotProgressive = plan.progressive;
+      if (proj.chatbotModel) {
+        proj.chatbotModel.maxOrder = plan.maxOrder;
+        proj.chatbotModel.progressiveCycles = plan.progressive;
+      }
+      renderChatbotDashboardUI(proj);
+      persistProject(proj, true);
+    });
+  }
+
+  if (cbPenaltyRuleSelect) {
+    cbPenaltyRuleSelect.addEventListener('change', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      proj.chatbotPenaltyRule = cbPenaltyRuleSelect.value || 'standard';
+      if (proj.chatbotModel) proj.chatbotModel.penaltyRule = proj.chatbotPenaltyRule;
+      persistProject(proj, true);
+    });
+  }
+
+  if (cbEpochsSelect) {
+    cbEpochsSelect.addEventListener('change', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || state.anim) return;
+      proj.chatbotPasses = Number(cbEpochsSelect.value) || 2;
+      persistProject(proj, true);
+    });
+  }
+
+  if (cbTrainBtn) {
+    cbTrainBtn.addEventListener('click', () => startChatbotTraining(false));
+  }
+
+  function handleChatbotPredictOrReply(fullReply) {
+    const proj = getActiveProject();
+    if (!proj || !isChatbotProject(proj) || !proj.chatbotModel || state.anim) return;
+    const promptText = cbChatInput ? cbChatInput.value.trim() : '';
+    if (!promptText) return;
+    proj.inputValue = promptText;
+
+    const maxCtx = Math.min(MAX_NGRAM_ORDER, proj.chatbotModel.maxOrder || 5);
+    const promptTokens = tokenizeWords(promptText).slice(-maxCtx);
+    const pred = proj.chatbotModel.predictNext(promptTokens);
+    const outRes = fullReply ? proj.chatbotModel.generateReply(promptText, 16) : null;
+    const displayText = fullReply
+      ? outRes.replyText || '(no trained continuation yet)'
+      : pred.predictedToken || '(unknown)';
+
+    proj.chatbotLastWrongWord = pred.predictedToken || '';
+    proj.chatbotLastStep = {
+      prefixTokens: promptTokens.length > 0 ? promptTokens : ['...'],
+      orderUsed: pred.matchedOrder || promptTokens.length,
+      targetOrder: maxCtx,
+      beforePredicted: pred.predictedToken || '(none)',
+      targetToken: pred.predictedToken || '(none)',
+      hit: true,
+      candidates: pred.candidates || [],
+    };
+
+    proj.chatbotChatLog.push({ role: 'me', text: promptText });
+    proj.chatbotChatLog.push({ role: 'bot', text: displayText });
+    renderChatbotChatLog(proj);
+
+    const candSummary = (pred.candidates || [])
+      .map((c) => `${c.token} (${c.pct}%)`)
+      .join(' · ');
+
+    showChatbotPredictionBox(proj, {
+      modeLabel: fullReply ? 'Background Reply' : `Predicted Next Word (${pred.matchedOrder || maxCtx}-Gram)`,
+      predictedLabel: displayText,
+      rawVector: [],
+      hasExpected: false,
+      isCorrect: null,
+      note: candSummary || 'Train more raw text to expand vocabulary',
+    });
+
+    setActionButtonsDisabled(true);
+    state.anim = {
+      type: 'chatbot_test',
+      phase: 'predict',
+      startTime: performance.now(),
+      predictDur: 280,
+      penalizeDur: 0,
+      correctDur: 240,
+      isPenaltyDemo: false,
+      currentStep: proj.chatbotLastStep,
+    };
+    persistProject(proj, true);
+    requestAnimationFrame(runAnimationLoop);
+  }
+
+  if (cbPredictBtn) cbPredictBtn.addEventListener('click', () => handleChatbotPredictOrReply(false));
+  if (cbReplyBtn) cbReplyBtn.addEventListener('click', () => handleChatbotPredictOrReply(true));
+  if (cbChatInput) {
+    cbChatInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleChatbotPredictOrReply(true);
+      }
+    });
+  }
+
+  if (cbPenalizeBtn) {
+    cbPenalizeBtn.addEventListener('click', () => {
+      const proj = getActiveProject();
+      if (!proj || !isChatbotProject(proj) || !proj.chatbotModel || state.anim) return;
+      const promptText = cbChatInput ? cbChatInput.value.trim() : '';
+      const rightWord = cbCorrectInput ? cbCorrectInput.value.trim() : '';
+      if (!promptText || !rightWord) return;
+
+      const wrongTok =
+        proj.chatbotLastWrongWord ||
+        proj.chatbotModel.predictNext(tokenizeWords(promptText)).predictedToken ||
+        '';
+
+      const fixRes = proj.chatbotModel.applyManualPenaltyAndCorrection(
+        promptText,
+        wrongTok,
+        rightWord
+      );
+      if (!fixRes) return;
+
+      proj.chatbotLastStep = {
+        prefixTokens: fixRes.promptTokens,
+        beforePredicted: fixRes.penalizedToken,
+        targetToken: fixRes.correctedTo,
+        hit: false,
+        candidates: fixRes.candidates,
+      };
+      proj.chatbotLastWrongWord = fixRes.correctedTo;
+
+      proj.chatbotChatLog.push({
+        role: 'penalty',
+        text: `Penalized "${fixRes.penalizedToken}" → Taught Right Word "${rightWord}" after "${promptText}"`,
+      });
+      renderChatbotChatLog(proj);
+
+      const candSummary = (fixRes.candidates || [])
+        .map((c) => `${c.token} (${c.pct}%)`)
+        .join(' · ');
+
+      showChatbotPredictionBox(proj, {
+        modeLabel: 'Penalized & Corrected',
+        predictedLabel: `"${fixRes.penalizedToken}" penalized → "${fixRes.correctedTo}"`,
+        rawVector: [],
+        hasExpected: true,
+        isCorrect: false,
+        note: candSummary,
+      });
+
+      setActionButtonsDisabled(true);
+      state.anim = {
+        type: 'chatbot_test',
+        phase: 'predict',
+        startTime: performance.now(),
+        predictDur: 240,
+        penalizeDur: 340,
+        correctDur: 280,
+        isPenaltyDemo: true,
+        currentStep: proj.chatbotLastStep,
+      };
+      renderChatbotDashboardUI(proj);
+      persistProject(proj, true);
+      requestAnimationFrame(runAnimationLoop);
+    });
+  }
+
+  if (autoAdjustSegmentBtn) {
+    autoAdjustSegmentBtn.addEventListener('click', () => startAutoAdjustSegmentTraining());
+  }
+
+  if (chartTabOutput && chartTabEpochs) {
+    chartTabOutput.addEventListener('click', () => {
+      state.chartTab = 'output';
+      renderSidebarOutputChart(getActiveProject());
+    });
+    chartTabEpochs.addEventListener('click', () => {
+      state.chartTab = 'epochs';
+      renderSidebarOutputChart(getActiveProject());
+    });
+  }
+
+  testBtn.addEventListener('click', async () => {
+    const proj = getActiveProject();
+    if (!proj || !proj.network || state.anim) return;
+
+    const manualIn = inputField.value.trim();
+    const expectedRaw = expectedOutputField.value.trim();
+
+    if (!manualIn) {
+      showPredictionResult(
+        {
+          modeLabel: 'Test',
+          predictedLabel: 'Enter an Input to test',
+          rawVector: roundVec(new Array(proj.outputCount).fill(0), 3),
+          hasExpected: false,
+          isCorrect: null,
+        },
+        false
+      );
+      return;
+    }
+
+    setActionButtonsDisabled(true);
+    const testInputVec = encodeTextToVector(manualIn, proj.inputCount, { isTarget: false }).vector;
+    const allPairs = await ensureEncodedPairsAsync(proj);
+    const priorMem = encodeLearnedMemoryPairs(proj, null, 80);
+    const vocab = deduplicateVocab(priorMem.length > 0 ? allPairs.concat(priorMem) : allPairs);
+    const numWeightLayers = proj.network.layerSizes.length - 1;
+
+    state.anim = {
+      type: 'test',
+      mode: 'interactive',
+      phase: 'forward',
+      startTime: performance.now(),
+      forwardDur: Math.max(450, numWeightLayers * 360),
+      testInputVec,
+      expectedRaw,
+      vocab,
+    };
+    requestAnimationFrame(runAnimationLoop);
+  });
+
+  canvas.addEventListener('mousemove', (e) => {
+    if (!state.layout.nodes.length || !getActiveProject()) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const hitR = state.layout.radius + 5;
+
+    let found = null;
+    for (let l = 0; l < state.layout.nodes.length; l++) {
+      for (let i = 0; i < state.layout.nodes[l].length; i++) {
+        const node = state.layout.nodes[l][i];
+        const dx = mx - node.x;
+        const dy = my - node.y;
+        if (dx * dx + dy * dy <= hitR * hitR) {
+          found = { layer: l, index: i };
+          break;
+        }
+      }
+      if (found) break;
+    }
+
+    const changed =
+      (found === null && state.hoverNode !== null) ||
+      (found !== null &&
+        (!state.hoverNode ||
+          state.hoverNode.layer !== found.layer ||
+          state.hoverNode.index !== found.index));
+
+    if (changed) {
+      state.hoverNode = found;
+      canvas.style.cursor = found ? 'pointer' : 'default';
+      if (!state.anim) drawNetwork();
+    }
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    if (state.hoverNode) {
+      state.hoverNode = null;
+      canvas.style.cursor = 'default';
+      if (!state.anim) drawNetwork();
+    }
+  });
+
+  newProjectModal.addEventListener('click', (e) => {
+    if (e.target === newProjectModal) closeNewProjectModal();
+  });
+
+  deleteConfirmModal.addEventListener('click', (e) => {
+    if (e.target === deleteConfirmModal) closeDeleteConfirmModal();
+  });
+
+  if (clearWeightsModal) {
+    clearWeightsModal.addEventListener('click', (e) => {
+      if (e.target === clearWeightsModal) closeClearWeightsModal();
+    });
+  }
+
+  newProjectNameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      confirmNewProjectBtn.click();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!newProjectModal.hidden) closeNewProjectModal();
+      if (!deleteConfirmModal.hidden) closeDeleteConfirmModal();
+      if (clearWeightsModal && !clearWeightsModal.hidden) closeClearWeightsModal();
+    }
+  });
+
+  // Save paused checkpoint directly to Google Drive before refresh / tab close
+  function flushEmergencyCheckpointToDrive() {
+    if (!DB || !DB.isAuthenticated()) return;
+    const proj = getActiveProject();
+    if (!proj) return;
+    writeSyncCheckpointSnapshot(true, true);
+    if (state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train')) {
+      proj.trainingStatus = 'paused';
+      DB.saveProjectRecord(serializeProjectForDB(proj, 'paused'), { keepalive: true }).catch(() => {});
+    } else {
+      DB.saveProjectRecord(serializeProjectForDB(proj), { keepalive: true }).catch(() => {});
+    }
+    persistAppMeta();
+  }
+
+  window.addEventListener('beforeunload', flushEmergencyCheckpointToDrive);
+  window.addEventListener('pagehide', flushEmergencyCheckpointToDrive);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && DB.isAuthenticated()) {
+      const proj = getActiveProject();
+      if (proj) {
+        writeSyncCheckpointSnapshot(false, true);
+        DB.saveProjectRecord(serializeProjectForDB(proj)).catch(() => {});
+      }
+    }
+  });
+
+  const resizeObserver = new ResizeObserver(() => resizeCanvas());
+  resizeObserver.observe(stage);
+  window.addEventListener('resize', resizeCanvas);
+
+  // =========================================================================
+  // 10-Minute Personal Google Drive Log Scheduler & Workspace Restoration
+  // =========================================================================
+  function updateSyncCountdownBadge() {
+    if (!driveSyncTimerEl || !DB.isAuthenticated() || !state.driveSyncNextAt) return;
+    const remSec = Math.max(0, Math.ceil((state.driveSyncNextAt - Date.now()) / 1000));
+    const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+    const ss = String(remSec % 60).padStart(2, '0');
+    driveSyncTimerEl.textContent = state.driveSyncBusy ? 'Syncing...' : `Drive ${mm}:${ss}`;
+  }
+
+  function stopDriveAutoSync() {
+    if (state.driveSyncTimerId) {
+      clearInterval(state.driveSyncTimerId);
+      state.driveSyncTimerId = null;
+    }
+    if (state.driveCountdownTimerId) {
+      clearInterval(state.driveCountdownTimerId);
+      state.driveCountdownTimerId = null;
+    }
+    state.driveSyncNextAt = 0;
+  }
+
+  async function syncPlatformToDriveNow(reason = '10-min-auto-log') {
+    if (!DB || !DB.isAuthenticated() || state.driveSyncBusy) return;
+    state.driveSyncBusy = true;
+    updateSyncCountdownBadge();
+    try {
+      const proj = getActiveProject();
+      if (proj) {
+        await DB.saveProjectRecord(serializeProjectForDB(proj));
+        writeSyncCheckpointSnapshot(false);
+      }
+      persistAppMeta();
+      await DB.refreshDriveQuota();
+      await DB.appendStatusLog({
+        reason,
+        activeProjectId: proj?.id || null,
+        activeProjectName: proj?.name || null,
+        projectType: proj?.projectType || null,
+        trainingStatus: proj?.trainingStatus || 'idle',
+        hasTrained: Boolean(proj?.hasTrained),
+        totalProjects: state.projects.length,
+        totalDatasets: state.savedFiles.length,
+        chatbotAccuracy: isChatbotProject(proj) ? proj.chatbotModel?.getAccuracyPct?.() ?? 0 : null,
+        chatbotWindow: isChatbotProject(proj) ? proj.chatbotModel?.maxOrder ?? 5 : null,
+        hardware: {
+          environment: computePool.allocation.environment,
+          totalCores: computePool.allocation.totalCores,
+          animationCores: computePool.allocation.animationCores,
+          offloadCores: computePool.allocation.offloadCores,
+          trainingCores: computePool.allocation.trainingCores,
+          gpuName: computePool.allocation.gpuName,
+          vramTotalMB: computePool.allocation.vramTotalMB,
+          storageFreeBytes: computePool.allocation.storageFreeBytes,
+        },
+      });
+      renderEnvironmentScannerUI();
+    } catch (err) {
+      console.warn('Google Drive status log sync warning:', err);
+    } finally {
+      state.driveSyncBusy = false;
+      state.driveSyncNextAt = Date.now() + state.driveSyncIntervalMs;
+      updateSyncCountdownBadge();
+    }
+  }
+
+  function startDriveAutoSync() {
+    stopDriveAutoSync();
+    if (!DB.isAuthenticated()) return;
+    state.driveSyncNextAt = Date.now() + state.driveSyncIntervalMs;
+    updateSyncCountdownBadge();
+
+    state.driveSyncTimerId = setInterval(() => {
+      syncPlatformToDriveNow('10-min-auto-log');
+    }, state.driveSyncIntervalMs);
+
+    state.driveCountdownTimerId = setInterval(updateSyncCountdownBadge, 1000);
+  }
+
+  async function hydrateWorkspaceFromDrive() {
+    const [savedFiles, savedProjectRows, savedActiveId, savedNextNum] = await Promise.all([
+      DB.getAllUploadedFiles(),
+      DB.getAllProjects(),
+      DB.getMeta('activeProjectId'),
+      DB.getMeta('nextProjectNum'),
+    ]);
+
+    state.savedFiles = savedFiles || [];
+    state.nextProjectNum = typeof savedNextNum === 'number' && savedNextNum > 1 ? savedNextNum : 1;
+    const syncRecovery = DB.loadSyncRecovery();
+
+    if (savedProjectRows && savedProjectRows.length > 0) {
+      const filesById = new Map(state.savedFiles.map((f) => [f.id, f]));
+
+      state.projects = savedProjectRows.map((rec) => {
+        const linkedFile = rec.uploadedFileId ? filesById.get(rec.uploadedFileId) : null;
+        let trainingStatus = rec.trainingStatus || (rec.hasTrained ? 'completed' : 'idle');
+        let trainingProgress = rec.trainingProgress || null;
+        let hasTrained = Boolean(rec.hasTrained);
+
+        if (rec.projectType === 'chatbot') {
+          let cbState = rec.chatbotState || null;
+          if (syncRecovery && syncRecovery.projectId === rec.id) {
+            if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
+              if (syncRecovery.chatbotState) cbState = syncRecovery.chatbotState;
+              if (
+                syncRecovery.trainingStatus === 'paused' ||
+                syncRecovery.trainingStatus === 'running'
+              ) {
+                trainingStatus = 'paused';
+              }
+              if (syncRecovery.trainingProgress) trainingProgress = syncRecovery.trainingProgress;
+              hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+            }
+          }
+          if (trainingStatus === 'running') trainingStatus = 'paused';
+
+          const cbProj = createProjectObject(rec.name || 'Token Chatbot', {
+            id: rec.id,
+            projectType: 'chatbot',
+            chatbotState: cbState,
+            chatbotSegments: rec.chatbotSegments || [],
+            chatbotRawText: rec.chatbotRawText || linkedFile?.rawContent || '',
+            chatbotSegmentMode: rec.chatbotSegmentMode || 'sentences',
+            chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(rec.chatbotOrder) || 5)),
+            chatbotOrderMode: rec.chatbotOrderMode || (rec.chatbotOrder ? String(rec.chatbotOrder) : 'all5'),
+            chatbotProgressive: rec.chatbotProgressive !== undefined ? Boolean(rec.chatbotProgressive) : true,
+            chatbotPenaltyRule: rec.chatbotPenaltyRule || 'standard',
+            chatbotPasses: rec.chatbotPasses || 2,
+            chatbotChatLog: rec.chatbotChatLog || [],
+            chatbotLastStep: rec.chatbotLastStep || null,
+            uploadedFileId: linkedFile ? linkedFile.id : null,
+            uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
+            hasTrained,
+            trainingStatus,
+            trainingProgress,
+            inputValue: rec.inputValue || '',
+            lastResult: rec.lastResult || null,
+            orderTime: rec.orderTime || Date.now(),
+          });
+          if (trainingStatus === 'paused') {
+            DB.saveProjectRecord(serializeProjectForDB(cbProj, 'paused')).catch(() => {});
+          }
+          return cbProj;
+        }
+
+        const sizes = [
+          rec.inputCount,
+          ...(rec.hiddenCounts || []).slice(0, rec.hiddenLayerCount),
+          rec.outputCount,
+        ];
+        const bits = Number(rec.precisionBits) || 16;
+        const nn = new NeuralNetwork(sizes, bits);
+        if (Array.isArray(rec.masterWeights) && Array.isArray(rec.masterBiases)) {
+          nn.masterWeights = rec.masterWeights;
+          nn.masterBiases = rec.masterBiases;
+          nn.adamStep = rec.adamStep || 0;
+          nn.applyPrecision(bits);
+        }
+
+        if (syncRecovery && syncRecovery.projectId === rec.id) {
+          if (!rec.updatedAt || (syncRecovery.updatedAt || 0) >= rec.updatedAt - 1500) {
+            if (Array.isArray(syncRecovery.masterWeights)) {
+              nn.masterWeights = syncRecovery.masterWeights;
+              nn.masterBiases = syncRecovery.masterBiases;
+              nn.adamStep = syncRecovery.adamStep || 0;
+              nn.applyPrecision(bits);
+            }
+            if (
+              syncRecovery.trainingStatus === 'paused' ||
+              syncRecovery.trainingStatus === 'running'
+            ) {
+              trainingStatus = 'paused';
+            }
+            if (syncRecovery.trainingProgress) {
+              trainingProgress = syncRecovery.trainingProgress;
+            }
+            hasTrained = Boolean(syncRecovery.hasTrained || hasTrained);
+          }
+        }
+
+        if (trainingStatus === 'running') {
+          trainingStatus = 'paused';
+        }
+
+        const projObj = createProjectObject(rec.name || 'Project', {
+          id: rec.id,
+          projectType: rec.projectType || 'text',
+          inputCount: rec.inputCount,
+          hiddenLayerCount: rec.hiddenLayerCount,
+          hiddenCounts: rec.hiddenCounts,
+          outputCount: rec.outputCount,
+          network: nn,
+          uploadedFileId: linkedFile ? linkedFile.id : null,
+          uploadedFileName: linkedFile ? linkedFile.name : rec.uploadedFileName || '',
+          uploadedSamples: linkedFile ? linkedFile.samples : [],
+          datasetStats: linkedFile ? linkedFile.datasetStats : null,
+          sessionPairs: rec.sessionPairs || [],
+          learnedMemoryPairs: rec.learnedMemoryPairs || [],
+          hasTrained,
+          trainingStatus,
+          trainingProgress,
+          precisionBits: bits,
+          validationSplit: rec.validationSplit || 'all',
+          tolerance: rec.tolerance || 'standard',
+          autoTestAfterTraining: rec.autoTestAfterTraining,
+          validationReport: rec.validationReport || null,
+          inTestingArea: Boolean(rec.inTestingArea),
+          inputValue: rec.inputValue || '',
+          expectedOutputValue: rec.expectedOutputValue || '',
+          lastResult: rec.lastResult || null,
+          epochHistory: rec.epochHistory || [],
+          autoAdjustSummary: rec.autoAdjustSummary || null,
+          orderTime: rec.orderTime || Date.now(),
+        });
+
+        if (trainingStatus === 'paused') {
+          DB.saveProjectRecord(serializeProjectForDB(projObj, 'paused')).catch(() => {});
+        }
+        return projObj;
+      });
+
+      const foundActive = state.projects.find((p) => p.id === savedActiveId);
+      state.activeProjectId = foundActive ? foundActive.id : state.projects[0].id;
+    } else {
+      const initialProject = createProjectObject('Project 1', { projectType: 'text' });
+      state.projects = [initialProject];
+      state.activeProjectId = initialProject.id;
+      persistProject(initialProject, true);
+      persistAppMeta();
+    }
+
+    const active = getActiveProject();
+    syncUIFromProject(active);
+    resizeCanvas();
+
+    if (active && active.uploadedSamples.length > 0) {
+      ensureEncodedPairsAsync(active).then(() => {
+        if (getActiveProject()?.id === active.id) {
+          renderProjectSizePanel(active);
+        }
+      });
+    }
+  }
+
+  function showGoogleAuthGate(msg = 'Connect with Google to access your personal Google Drive DB') {
+    if (googleAuthOverlay) googleAuthOverlay.hidden = false;
+    if (driveAccountBar) driveAccountBar.hidden = true;
+    if (googleAuthStatus) googleAuthStatus.textContent = msg;
+    if (googleAuthError) googleAuthError.hidden = true;
+    renderEnvironmentScannerUI();
+  }
+
+  async function handleGoogleConnectClick() {
+    const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : '';
+    if (enteredId) DB.setConfiguredClientId(enteredId);
+
+    if (googleConnectBtn) googleConnectBtn.disabled = true;
+    if (googleAuthError) googleAuthError.hidden = true;
+    if (googleAuthStatus) googleAuthStatus.textContent = 'Opening Google OAuth & mounting NeuralPlatform_DB/...';
+
+    try {
+      const conn = await DB.connectWithGoogle({ clientId: enteredId || undefined });
+      if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Connected';
+      if (driveAccountBar) driveAccountBar.hidden = false;
+      if (googleAuthOverlay) googleAuthOverlay.hidden = true;
+
+      await hydrateWorkspaceFromDrive();
+      startDriveAutoSync();
+      await syncPlatformToDriveNow('session-connect');
+    } catch (err) {
+      if (googleAuthStatus) googleAuthStatus.textContent = 'Google connection paused or failed.';
+      if (googleAuthError) {
+        googleAuthError.hidden = false;
+        googleAuthError.textContent = err?.message || String(err);
+      }
+    } finally {
+      if (googleConnectBtn) googleConnectBtn.disabled = false;
+    }
+  }
+
+  async function handleGoogleSignOutClick() {
+    if (state.anim) {
+      state.anim = null;
+      setActionButtonsDisabled(false);
+    }
+    if (DB.isAuthenticated()) {
+      await syncPlatformToDriveNow('session-signout');
+    }
+    stopDriveAutoSync();
+    await DB.signOut();
+    state.projects = [];
+    state.savedFiles = [];
+    state.activeProjectId = null;
+    state.nextProjectNum = 1;
+    renderProjectsList();
+    renderSavedFilesLibrary();
+    showGoogleAuthGate('Signed out cleanly. All local memory cleared — connect Google to restore.');
+  }
+
+  if (rescanEnvBtn) {
+    rescanEnvBtn.addEventListener('click', () => {
+      scanCloudAndBrowserEnvironment();
+    });
+  }
+  if (googleSaveClientIdBtn) {
+    googleSaveClientIdBtn.addEventListener('click', () => {
+      const val = googleClientIdInput ? googleClientIdInput.value.trim() : '';
+      DB.setConfiguredClientId(val);
+      if (googleAuthStatus) {
+        googleAuthStatus.textContent = val
+          ? 'Google OAuth Client ID updated cleanly. Click Connect with Google.'
+          : 'Cleared custom Client ID.';
+      }
+    });
+  }
+  if (googleConnectBtn) {
+    googleConnectBtn.addEventListener('click', handleGoogleConnectClick);
+  }
+  if (driveSyncNowBtn) {
+    driveSyncNowBtn.addEventListener('click', () => syncPlatformToDriveNow('manual-sync'));
+  }
+  if (driveSignoutBtn) {
+    driveSignoutBtn.addEventListener('click', handleGoogleSignOutClick);
+  }
+
+  // =========================================================================
+  // Application Boot (Zero Local Storage · Cloud Scan + Google Auth Gate)
+  // =========================================================================
+  async function initApp() {
+    await DB.purgeLegacyLocalStorage();
+    if (authOriginCode && typeof window !== 'undefined' && window.location) {
+      authOriginCode.textContent = window.location.origin || 'http://localhost:8765';
+    }
+    if (googleClientIdInput) {
+      googleClientIdInput.value = DB.getConfiguredClientId();
+    }
+    await scanCloudAndBrowserEnvironment();
+    showGoogleAuthGate();
+    resizeCanvas();
+  }
+
+  initApp();
+})();
