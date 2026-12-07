@@ -103,12 +103,42 @@
                 <span>Cloud / System Storage Free</span>
                 <code id="env-storage-free-val">-</code>
               </div>
-              <div class="storage-row">
-                <span>Personal Google Drive</span>
-                <code id="env-drive-quota-val">Sign in to connect</code>
-              </div>
             </div>
             <div id="offload-status-note" class="muted-note">2 Anim cores · Offload sync · Dynamic training workers</div>
+          </section>
+
+          <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard -->
+          <section id="drive-storage-dashboard" class="compute-box env-scanner-panel" aria-label="Google Drive Storage and Ping Dashboard">
+            <div class="compute-head">
+              <span class="option-label">Google Drive Storage</span>
+              <div class="env-head-actions">
+                <code id="drive-ping-badge" class="compute-pill">Local Mode</code>
+                <button id="drive-ping-btn" type="button" class="clear-btn env-rescan-btn" title="Send ping check to verify Google Drive is responding">Ping</button>
+              </div>
+            </div>
+            <div class="storage-summary-rows">
+              <div class="storage-row">
+                <span>Available Free Storage</span>
+                <code id="env-drive-quota-val">Not connected</code>
+              </div>
+              <div class="storage-row">
+                <span>Used / Total Quota</span>
+                <code id="drive-used-total-val">-</code>
+              </div>
+              <div class="cap-row">
+                <div class="cap-label-line">
+                  <span id="drive-sync-policy-label">Runs locally · Drive updates every 10:00</span>
+                  <code id="drive-pending-val">0 queued</code>
+                </div>
+                <div class="progress-track">
+                  <div id="drive-quota-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
+            <div class="env-head-actions">
+              <span id="drive-ping-detail" class="muted-note">Connect Client ID or run locally</span>
+              <button id="drive-dashboard-sync-btn" type="button" class="clear-btn env-rescan-btn" title="Flush local workspace updates to Google Drive now">Update Drive</button>
+            </div>
           </section>
 
           <!-- Model Size, Cost & Bit Precision Panel (Neural Network Projects Only) -->
@@ -739,18 +769,18 @@
     </div>
   </div>
 
-  <!-- Google Login & Personal Google Drive Storage Gate (Zero Local Database) -->
+  <!-- Google Login & Client ID Ping Check (Local Execution + 10-Minute Drive Updates) -->
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
         <div class="auth-title-wrap">
-          <h2 id="google-auth-title" class="modal-title">Connect Personal Google Drive</h2>
-          <span class="auth-subtitle">15 GB Free Personal Drive · $0 Google OAuth Setup · Private Cloud Storage</span>
+          <h2 id="google-auth-title" class="modal-title">Connect Google Drive via Client ID</h2>
+          <span class="auth-subtitle">All training runs locally · Google Drive updates storage &amp; logs every 10 minutes</span>
         </div>
-        <span class="compute-pill">Zero Local DB · Drive Cloud DB</span>
+        <span id="auth-client-check-badge" class="compute-pill">Client ID Only</span>
       </div>
       <p class="auth-desc">
-        All neural models, checkpoints, uploaded datasets, and 10-minute status logs are stored privately in your personal <strong>Google Drive</strong> folder (<code>NeuralPlatform_DB/</code>) so you can pause and resume anywhere across Kaggle notebooks, cloud runtimes, or local browsers.
+        Enter only your <strong>Google OAuth Client ID</strong> below. After connecting, the platform automatically sends a live ping check to verify Google Drive is responding and builds your <strong>Available Storage Dashboard</strong> (synced every 10 minutes).
       </p>
 
       <div class="auth-grid-row">
@@ -785,17 +815,20 @@
             placeholder="Paste your xxxx.apps.googleusercontent.com Client ID"
             autocomplete="off"
           />
-          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Save ID</button>
+          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Check ID</button>
         </div>
       </div>
 
-      <div id="google-auth-status" class="muted-note">Ready to connect with Google OAuth</div>
+      <div id="google-auth-status" class="muted-note">Enter Client ID and connect to scan &amp; ping Google Drive</div>
       <div id="google-auth-error" class="limit-alert" hidden></div>
 
-      <div class="modal-actions auth-actions">
+      <div class="modal-actions auth-actions auth-btn-pair">
         <button id="google-connect-btn" type="button" class="google-connect-btn">
           <span class="google-g-mark" aria-hidden="true">G</span>
-          <span>Connect with Google</span>
+          <span>Connect &amp; Ping Google Drive</span>
+        </button>
+        <button id="enter-local-mode-btn" type="button" class="secondary-btn auth-local-btn">
+          Run Locally Only
         </button>
       </div>
     </div>

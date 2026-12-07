@@ -1249,7 +1249,11 @@
       targetVec: encodeTextToVector(p.outputRaw, 3, { isTarget: true }).vector,
     }));
 
-    nn.trainBatch(prototypes, 110, 0.06);
+    nn.resetAdamState();
+    for (let ep = 0; ep < 240; ep++) {
+      const g = nn.computeBatchGradients(prototypes);
+      nn.applyAccumulatedGradients(g.gradW, g.gradB, g.count, 0.068, ep < 239);
+    }
     return {
       network: nn,
       sessionPairs: prototypes.map((p) => ({ inputRaw: p.inputRaw, outputRaw: p.outputRaw })),

@@ -60,6 +60,12 @@
   let cachedMeta = Object.create(null);
   let cachedRecovery = null;
   let cachedLogs = [];
+  let lastPingStatus = {
+    responding: false,
+    latencyMs: 0,
+    testedAt: null,
+    message: 'Not tested yet',
+  };
   let writeChain = Promise.resolve();
 
   function enqueueWrite(fn) {
@@ -154,6 +160,12 @@
     cachedMeta = Object.create(null);
     cachedRecovery = null;
     cachedLogs = [];
+    lastPingStatus = {
+      responding: false,
+      latencyMs: 0,
+      testedAt: null,
+      message: 'Not connected',
+    };
   }
 
   function validateAuthHeader() {
@@ -437,14 +449,77 @@
     await ensureFolderTree();
     await purgeLegacyLocalStorage();
 
+    // Verify Google Drive is actively responding by sending a real ping payload + reading response
+    const ping = await pingDriveConnection();
+
     // Preload meta, recovery checkpoint, and recent logs cleanly
     await Promise.all([loadMetaSnapshot(), loadRecoveryFromDrive(), loadLogsFromDrive()]);
 
     return {
       user: getCurrentUser(),
       quota: getDriveQuota(),
+      ping,
       folderId: folderIds.root,
     };
+  }
+
+  /**
+   * Scans Google Drive connectivity by refreshing storageQuota and sending a real
+   * test ping JSON message (`logs/ping_health.json`) to verify Drive responds cleanly.
+   */
+  async function pingDriveConnection(customMsg = 'PING -> AI_TRAINING_PLATFORM_READY') {
+    if (!accessToken) {
+      lastPingStatus = {
+        responding: false,
+        latencyMs: 0,
+        testedAt: new Date().toISOString(),
+        message: 'Not signed in',
+      };
+      return { ...lastPingStatus };
+    }
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const about = await driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`);
+      const sq = about?.storageQuota || {};
+      const limitBytes = Number(sq.limit) || 0;
+      const usageBytes = Number(sq.usage) || 0;
+      driveQuota = {
+        limitBytes,
+        usageBytes,
+        freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
+      };
+      const pingPayload = {
+        pingMessage: customMsg,
+        clientTimestamp: new Date().toISOString(),
+        email: currentUser?.email || about?.user?.emailAddress || '',
+      };
+      const saved = await enqueueWrite(() =>
+        upsertJsonFile('logs', 'ping_health.json', pingPayload)
+      );
+      const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const latencyMs = Math.max(1, Math.round(t1 - t0));
+      lastPingStatus = {
+        responding: Boolean(saved && saved.id),
+        latencyMs,
+        testedAt: pingPayload.clientTimestamp,
+        message: saved?.id ? `Responding (${latencyMs} ms)` : 'No file ID returned',
+        fileId: saved?.id || null,
+      };
+      return { ...lastPingStatus };
+    } catch (err) {
+      const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      lastPingStatus = {
+        responding: false,
+        latencyMs: Math.max(1, Math.round(t1 - t0)),
+        testedAt: new Date().toISOString(),
+        message: err?.message || 'Google Drive did not respond',
+      };
+      return { ...lastPingStatus };
+    }
+  }
+
+  function getPingStatus() {
+    return { ...lastPingStatus };
   }
 
   async function refreshDriveQuota() {
@@ -640,6 +715,8 @@
     getConfiguredClientId,
     setConfiguredClientId,
     connectWithGoogle,
+    pingDriveConnection,
+    getPingStatus,
     refreshDriveQuota,
     signOut,
     isAuthenticated,

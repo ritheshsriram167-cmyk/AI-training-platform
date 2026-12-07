@@ -91,6 +91,13 @@
     driveSyncTimerId: null,
     driveCountdownTimerId: null,
     driveSyncBusy: false,
+    driveLocalMode: false,
+    driveDirtyProjects: new Set(),
+    driveDirtyFiles: new Set(),
+    driveDeletedProjects: new Set(),
+    driveDeletedFiles: new Set(),
+    driveDirtyMeta: false,
+    localRecoverySnapshot: null,
   };
 
   // DOM Elements
@@ -166,7 +173,16 @@
   const envStorageFreeVal = document.getElementById('env-storage-free-val');
   const envDriveQuotaVal = document.getElementById('env-drive-quota-val');
   const offloadStatusNote = document.getElementById('offload-status-note');
+  const drivePingBadge = document.getElementById('drive-ping-badge');
+  const drivePingBtn = document.getElementById('drive-ping-btn');
+  const driveUsedTotalVal = document.getElementById('drive-used-total-val');
+  const driveSyncPolicyLabel = document.getElementById('drive-sync-policy-label');
+  const drivePendingVal = document.getElementById('drive-pending-val');
+  const driveQuotaBar = document.getElementById('drive-quota-bar');
+  const drivePingDetail = document.getElementById('drive-ping-detail');
+  const driveDashboardSyncBtn = document.getElementById('drive-dashboard-sync-btn');
   const googleAuthOverlay = document.getElementById('google-auth-overlay');
+  const authClientCheckBadge = document.getElementById('auth-client-check-badge');
   const authEnvBadge = document.getElementById('auth-env-badge');
   const authEnvSummary = document.getElementById('auth-env-summary');
   const googleClientIdInput = document.getElementById('google-client-id-input');
@@ -175,6 +191,7 @@
   const googleAuthStatus = document.getElementById('google-auth-status');
   const googleAuthError = document.getElementById('google-auth-error');
   const googleConnectBtn = document.getElementById('google-connect-btn');
+  const enterLocalModeBtn = document.getElementById('enter-local-mode-btn');
 
   const fileUploadInput = document.getElementById('file-upload-input');
   const clearFileBtn = document.getElementById('clear-file-btn');
@@ -1036,13 +1053,86 @@
     }
     if (envGpuVramVal) envGpuVramVal.textContent = gpuLabel;
     if (envStorageFreeVal) envStorageFreeVal.textContent = storageText;
-    if (envDriveQuotaVal) envDriveQuotaVal.textContent = quotaText;
     if (offloadStatusNote) {
       offloadStatusNote.textContent = `${a.animationCores} Anim core${a.animationCores > 1 ? 's' : ''} · ${a.offloadCores} Offload Drive/IO · ${a.trainingCores} Train workers`;
     }
     if (authEnvBadge) authEnvBadge.textContent = `${a.environment} · ${a.totalCores} CPU`;
     if (authEnvSummary) {
       authEnvSummary.textContent = `CPU Split: ${a.animationCores} Anim, ${a.offloadCores} Offload, ${a.trainingCores} Train · GPU: ${gpuLabel} · Storage: ${storageText}`;
+    }
+    renderDriveStorageDashboardUI();
+  }
+
+  function getPendingDriveUpdateCount() {
+    return (
+      state.driveDirtyProjects.size +
+      state.driveDirtyFiles.size +
+      state.driveDeletedProjects.size +
+      state.driveDeletedFiles.size +
+      (state.driveDirtyMeta ? 1 : 0)
+    );
+  }
+
+  function renderDriveStorageDashboardUI() {
+    const authed = Boolean(DB && DB.isAuthenticated());
+    const quota = DB ? DB.getDriveQuota() : { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
+    const ping = DB && DB.getPingStatus ? DB.getPingStatus() : { responding: false, message: 'Not connected' };
+    const pendingCount = getPendingDriveUpdateCount();
+
+    if (drivePendingVal) {
+      drivePendingVal.textContent = `${pendingCount} queued`;
+    }
+    if (driveSyncPolicyLabel) {
+      driveSyncPolicyLabel.textContent = authed
+        ? 'Runs locally · Drive updates every 10:00'
+        : 'Local mode · Connect Client ID to enable 10m Drive sync';
+    }
+
+    if (!authed) {
+      if (drivePingBadge) {
+        drivePingBadge.textContent = state.driveLocalMode ? 'Local Mode' : 'Disconnected';
+        drivePingBadge.className = 'compute-pill';
+      }
+      if (envDriveQuotaVal) envDriveQuotaVal.textContent = 'Connect Client ID';
+      if (driveUsedTotalVal) driveUsedTotalVal.textContent = '-';
+      if (driveQuotaBar) driveQuotaBar.style.width = '0%';
+      if (drivePingDetail) {
+        drivePingDetail.textContent = state.driveLocalMode
+          ? 'Everything running locally · Click Ping to connect Google ID'
+          : 'Connect Client ID or run locally';
+      }
+      return;
+    }
+
+    if (drivePingBadge) {
+      drivePingBadge.textContent = ping.responding
+        ? `Responding (${ping.latencyMs || 1}ms)`
+        : 'No Response';
+      drivePingBadge.className = `compute-pill ${ping.responding ? 'ok' : 'err'}`;
+    }
+
+    if (envDriveQuotaVal) {
+      envDriveQuotaVal.textContent =
+        quota.limitBytes > 0 ? `${formatByteSize(quota.freeBytes)} Available` : 'Unlimited';
+    }
+    if (driveUsedTotalVal) {
+      driveUsedTotalVal.textContent =
+        quota.limitBytes > 0
+          ? `${formatByteSize(quota.usageBytes)} / ${formatByteSize(quota.limitBytes)}`
+          : `${formatByteSize(quota.usageBytes)} used`;
+    }
+    if (driveQuotaBar) {
+      const pct =
+        quota.limitBytes > 0
+          ? Math.min(100, Math.max(0.8, (quota.usageBytes / quota.limitBytes) * 100))
+          : 4;
+      driveQuotaBar.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (drivePingDetail) {
+      const user = DB.getCurrentUser();
+      drivePingDetail.textContent = ping.responding
+        ? `${user?.email || 'Connected'} · Ping OK (${ping.latencyMs}ms)`
+        : `Ping failed: ${ping.message}`;
     }
   }
 
@@ -1199,28 +1289,24 @@
     };
   }
 
-  function persistProject(proj, immediate = false) {
-    if (!proj || !DB || !DB.isAuthenticated()) return;
-    const now = Date.now();
-    // Throttle routine mid-training Google Drive uploads to once per 12s; save immediately on pause/done/edit
-    if (!immediate && now - state.lastDbSaveTime < 12000) return;
-    state.lastDbSaveTime = now;
-    DB.saveProjectRecord(serializeProjectForDB(proj)).catch((err) => {
-      console.warn('Google Drive project save warning:', err);
-    });
+  function persistProject(proj, _immediate = false) {
+    if (!proj) return;
+    // Everything executes cleanly in local memory; queue project for the 10-minute Google Drive batch update
+    state.driveDeletedProjects.delete(proj.id);
+    state.driveDirtyProjects.add(proj.id);
+    renderDriveStorageDashboardUI();
   }
 
   function persistAppMeta() {
-    if (!DB || !DB.isAuthenticated()) return;
-    DB.setMeta('activeProjectId', state.activeProjectId).catch(() => {});
-    DB.setMeta('nextProjectNum', state.nextProjectNum).catch(() => {});
+    state.driveDirtyMeta = true;
+    renderDriveStorageDashboardUI();
   }
 
-  function writeSyncCheckpointSnapshot(forcePaused = false, useKeepalive = false) {
+  function writeSyncCheckpointSnapshot(forcePaused = false, _useKeepalive = false) {
     const proj = getActiveProject();
-    if (!proj || !DB || !DB.isAuthenticated()) return;
+    if (!proj) return;
     const nowMs = Date.now();
-    if (!forcePaused && nowMs - state.lastSyncSaveTime < 15000) return;
+    if (!forcePaused && nowMs - state.lastSyncSaveTime < 1500) return;
     state.lastSyncSaveTime = nowMs;
 
     const isActivelyRunning = Boolean(
@@ -1259,7 +1345,7 @@
     }
 
     const isChatbot = isChatbotProject(proj);
-    DB.saveSyncRecovery({
+    state.localRecoverySnapshot = {
       projectId: proj.id,
       projectType: proj.projectType,
       trainingStatus: status,
@@ -1270,7 +1356,9 @@
       chatbotState: isChatbot && proj.chatbotModel ? proj.chatbotModel.exportState() : null,
       hasTrained: proj.hasTrained,
       updatedAt: Date.now(),
-    });
+    };
+    state.driveDirtyProjects.add(proj.id);
+    renderDriveStorageDashboardUI();
   }
 
   function getActiveProject() {
@@ -1591,9 +1679,10 @@
       delBtn.title = `Remove ${fileRec.name} from saved files`;
       delBtn.textContent = '×';
       delBtn.disabled = Boolean(state.anim);
-      delBtn.addEventListener('click', async () => {
+      delBtn.addEventListener('click', () => {
         if (state.anim) return;
-        await DB.deleteUploadedFileRecord(fileRec.id);
+        state.driveDirtyFiles.delete(fileRec.id);
+        state.driveDeletedFiles.add(fileRec.id);
         state.savedFiles = state.savedFiles.filter((f) => f.id !== fileRec.id);
         for (const p of state.projects) {
           if (p.uploadedFileId === fileRec.id) {
@@ -1601,6 +1690,7 @@
           }
         }
         renderSavedFilesLibrary();
+        renderDriveStorageDashboardUI();
       });
 
       actions.appendChild(useBtn);
@@ -4910,9 +5000,10 @@
           vocabSize: segRes.vocabSize,
         },
       };
-      await DB.saveUploadedFileRecord(fileRec);
+      state.driveDirtyFiles.add(fileRec.id);
       state.savedFiles.unshift(fileRec);
       proj.uploadedFileId = fileRec.id;
+      renderDriveStorageDashboardUI();
     }
 
     proj.uploadedFileName = filename;
@@ -5737,12 +5828,17 @@
     if (idx === -1) return;
 
     state.projects.splice(idx, 1);
-    DB.deleteProjectRecord(targetId);
+    state.driveDirtyProjects.delete(targetId);
+    state.driveDeletedProjects.add(targetId);
 
+    if (state.localRecoverySnapshot && state.localRecoverySnapshot.projectId === targetId) {
+      state.localRecoverySnapshot = null;
+    }
     const rec = DB.loadSyncRecovery();
-    if (rec && rec.projectId === targetId) {
+    if (rec && rec.projectId === targetId && DB.isAuthenticated()) {
       DB.clearSyncRecovery();
     }
+    renderDriveStorageDashboardUI();
 
     if (state.activeProjectId === targetId) {
       if (state.projects.length > 0) {
@@ -6204,9 +6300,10 @@
           datasetStats: parsed,
         };
 
-        await DB.saveUploadedFileRecord(fileRecord);
+        state.driveDirtyFiles.add(fileRecord.id);
         state.savedFiles.unshift(fileRecord);
         attachSavedFileToActiveProject(fileRecord);
+        renderDriveStorageDashboardUI();
       } catch (err) {
         fileStatusEl.textContent = err.message || 'Could not parse file.';
       }
@@ -6672,19 +6769,15 @@
     }
   });
 
-  // Save paused checkpoint directly to Google Drive before refresh / tab close
+  // Save lightweight paused checkpoint on tab close ONLY when Drive is authenticated
   function flushEmergencyCheckpointToDrive() {
     if (!DB || !DB.isAuthenticated()) return;
     const proj = getActiveProject();
     if (!proj) return;
     writeSyncCheckpointSnapshot(true, true);
-    if (state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train')) {
-      proj.trainingStatus = 'paused';
-      DB.saveProjectRecord(serializeProjectForDB(proj, 'paused'), { keepalive: true }).catch(() => {});
-    } else {
-      DB.saveProjectRecord(serializeProjectForDB(proj), { keepalive: true }).catch(() => {});
+    if (state.localRecoverySnapshot) {
+      DB.saveSyncRecovery(state.localRecoverySnapshot, { keepalive: true });
     }
-    persistAppMeta();
   }
 
   window.addEventListener('beforeunload', flushEmergencyCheckpointToDrive);
@@ -6692,11 +6785,7 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && DB.isAuthenticated()) {
-      const proj = getActiveProject();
-      if (proj) {
-        writeSyncCheckpointSnapshot(false, true);
-        DB.saveProjectRecord(serializeProjectForDB(proj)).catch(() => {});
-      }
+      writeSyncCheckpointSnapshot(false, true);
     }
   });
 
@@ -6727,20 +6816,61 @@
     state.driveSyncNextAt = 0;
   }
 
+  /**
+   * Flushes locally queued changes + status log to Google Drive ONLY on the 10-minute timer
+   * or explicit user Sync/Sign-out actions, keeping all intermediate work fast & local.
+   */
   async function syncPlatformToDriveNow(reason = '10-min-auto-log') {
     if (!DB || !DB.isAuthenticated() || state.driveSyncBusy) return;
     state.driveSyncBusy = true;
     updateSyncCountdownBadge();
     try {
-      const proj = getActiveProject();
-      if (proj) {
-        await DB.saveProjectRecord(serializeProjectForDB(proj));
-        writeSyncCheckpointSnapshot(false);
+      const dirtyProjIds = Array.from(state.driveDirtyProjects);
+      for (const pid of dirtyProjIds) {
+        const proj = state.projects.find((p) => p.id === pid);
+        if (proj) {
+          await DB.saveProjectRecord(serializeProjectForDB(proj));
+        }
+        state.driveDirtyProjects.delete(pid);
       }
-      persistAppMeta();
-      await DB.refreshDriveQuota();
+
+      const deletedProjIds = Array.from(state.driveDeletedProjects);
+      for (const pid of deletedProjIds) {
+        await DB.deleteProjectRecord(pid);
+        state.driveDeletedProjects.delete(pid);
+      }
+
+      const dirtyFileIds = Array.from(state.driveDirtyFiles);
+      for (const fid of dirtyFileIds) {
+        const fRec = state.savedFiles.find((f) => f.id === fid);
+        if (fRec) {
+          await DB.saveUploadedFileRecord(fRec);
+        }
+        state.driveDirtyFiles.delete(fid);
+      }
+
+      const deletedFileIds = Array.from(state.driveDeletedFiles);
+      for (const fid of deletedFileIds) {
+        await DB.deleteUploadedFileRecord(fid);
+        state.driveDeletedFiles.delete(fid);
+      }
+
+      if (state.driveDirtyMeta) {
+        await DB.setMeta('activeProjectId', state.activeProjectId);
+        await DB.setMeta('nextProjectNum', state.nextProjectNum);
+        state.driveDirtyMeta = false;
+      }
+
+      if (state.localRecoverySnapshot) {
+        DB.saveSyncRecovery(state.localRecoverySnapshot);
+      }
+
+      const pingRes = await DB.pingDriveConnection(`10MIN_SYNC:${reason}`);
+      const proj = getActiveProject();
       await DB.appendStatusLog({
         reason,
+        pingResponding: Boolean(pingRes?.responding),
+        pingLatencyMs: pingRes?.latencyMs || 0,
         activeProjectId: proj?.id || null,
         activeProjectName: proj?.name || null,
         projectType: proj?.projectType || null,
@@ -6760,6 +6890,7 @@
           vramTotalMB: computePool.allocation.vramTotalMB,
           storageFreeBytes: computePool.allocation.storageFreeBytes,
         },
+        driveQuota: DB.getDriveQuota(),
       });
       renderEnvironmentScannerUI();
     } catch (err) {
@@ -6768,6 +6899,7 @@
       state.driveSyncBusy = false;
       state.driveSyncNextAt = Date.now() + state.driveSyncIntervalMs;
       updateSyncCountdownBadge();
+      renderDriveStorageDashboardUI();
     }
   }
 
@@ -6950,7 +7082,21 @@
     }
   }
 
-  function showGoogleAuthGate(msg = 'Connect with Google to access your personal Google Drive DB') {
+  function validateOAuthClientIdFormat(clientId) {
+    const val = String(clientId || '').trim();
+    if (!val) {
+      return { valid: false, message: 'Enter a Google OAuth 2.0 Web Client ID first' };
+    }
+    if (!/^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(val)) {
+      return {
+        valid: false,
+        message: 'Format must end with .apps.googleusercontent.com',
+      };
+    }
+    return { valid: true, message: 'Valid Client ID format · Ready to connect & ping' };
+  }
+
+  function showGoogleAuthGate(msg = 'Enter Client ID and connect to scan & ping Google Drive') {
     if (googleAuthOverlay) googleAuthOverlay.hidden = false;
     if (driveAccountBar) driveAccountBar.hidden = true;
     if (googleAuthStatus) googleAuthStatus.textContent = msg;
@@ -6958,29 +7104,99 @@
     renderEnvironmentScannerUI();
   }
 
+  function enterLocalWorkspaceOnly() {
+    state.driveLocalMode = true;
+    if (googleAuthOverlay) googleAuthOverlay.hidden = true;
+    if (driveAccountBar) driveAccountBar.hidden = false;
+    if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode (Drive Disconnected)';
+    if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Local 10m Off';
+    if (state.projects.length === 0) {
+      const initialProject = createProjectObject('Project 1', { projectType: 'text' });
+      state.projects = [initialProject];
+      state.activeProjectId = initialProject.id;
+      persistProject(initialProject, false);
+      persistAppMeta();
+    }
+    syncUIFromProject(getActiveProject());
+    resizeCanvas();
+    renderDriveStorageDashboardUI();
+  }
+
   async function handleGoogleConnectClick() {
     const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : '';
+    const check = validateOAuthClientIdFormat(enteredId || DB.getConfiguredClientId());
+    if (authClientCheckBadge) {
+      authClientCheckBadge.textContent = check.valid ? 'ID Format Valid ✓' : 'Check Client ID';
+      authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
+    }
+    if (!check.valid) {
+      if (googleAuthError) {
+        googleAuthError.hidden = false;
+        googleAuthError.textContent = check.message;
+      }
+      return;
+    }
+
     if (enteredId) DB.setConfiguredClientId(enteredId);
 
     if (googleConnectBtn) googleConnectBtn.disabled = true;
     if (googleAuthError) googleAuthError.hidden = true;
-    if (googleAuthStatus) googleAuthStatus.textContent = 'Opening Google OAuth & mounting NeuralPlatform_DB/...';
+    if (googleAuthStatus) {
+      googleAuthStatus.textContent = 'Connecting Client ID & sending Drive ping message...';
+    }
 
     try {
       const conn = await DB.connectWithGoogle({ clientId: enteredId || undefined });
+      if (!conn.ping?.responding) {
+        throw new Error(`Google Drive did not respond to ping: ${conn.ping?.message || 'Unknown error'}`);
+      }
+      state.driveLocalMode = false;
+      if (authClientCheckBadge) {
+        authClientCheckBadge.textContent = `Ping OK (${conn.ping.latencyMs}ms)`;
+        authClientCheckBadge.className = 'compute-pill ok';
+      }
+      if (googleAuthStatus) {
+        const freeStr =
+          conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
+        googleAuthStatus.textContent = `Responding (${conn.ping.latencyMs}ms) · Available Drive Storage: ${freeStr}`;
+      }
       if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Connected';
       if (driveAccountBar) driveAccountBar.hidden = false;
       if (googleAuthOverlay) googleAuthOverlay.hidden = true;
 
+      // Preserve any projects created locally before connecting, plus hydrate Drive projects
+      const preLocalProjects = state.projects.slice();
+      const preLocalFiles = state.savedFiles.slice();
       await hydrateWorkspaceFromDrive();
+      if (preLocalProjects.length > 0 && state.projects.length <= 1 && !state.projects[0]?.hasTrained) {
+        for (const lp of preLocalProjects) {
+          if (!state.projects.some((p) => p.id === lp.id)) {
+            state.projects.push(lp);
+            state.driveDirtyProjects.add(lp.id);
+          }
+        }
+        for (const lf of preLocalFiles) {
+          if (!state.savedFiles.some((f) => f.id === lf.id)) {
+            state.savedFiles.push(lf);
+            state.driveDirtyFiles.add(lf.id);
+          }
+        }
+        syncUIFromProject(getActiveProject());
+      }
+
       startDriveAutoSync();
-      await syncPlatformToDriveNow('session-connect');
+      renderDriveStorageDashboardUI();
     } catch (err) {
-      if (googleAuthStatus) googleAuthStatus.textContent = 'Google connection paused or failed.';
+      if (authClientCheckBadge) {
+        authClientCheckBadge.textContent = 'Not Responding';
+        authClientCheckBadge.className = 'compute-pill err';
+      }
+      if (googleAuthStatus) googleAuthStatus.textContent = 'Client ID connection or ping failed.';
       if (googleAuthError) {
         googleAuthError.hidden = false;
         googleAuthError.textContent = err?.message || String(err);
       }
+      renderDriveStorageDashboardUI();
     } finally {
       if (googleConnectBtn) googleConnectBtn.disabled = false;
     }
@@ -7000,9 +7216,15 @@
     state.savedFiles = [];
     state.activeProjectId = null;
     state.nextProjectNum = 1;
+    state.driveDirtyProjects.clear();
+    state.driveDirtyFiles.clear();
+    state.driveDeletedProjects.clear();
+    state.driveDeletedFiles.clear();
+    state.driveDirtyMeta = false;
+    state.driveLocalMode = false;
     renderProjectsList();
     renderSavedFilesLibrary();
-    showGoogleAuthGate('Signed out cleanly. All local memory cleared — connect Google to restore.');
+    showGoogleAuthGate('Signed out cleanly. All local memory cleared — enter Client ID to connect.');
   }
 
   if (rescanEnvBtn) {
@@ -7013,19 +7235,52 @@
   if (googleSaveClientIdBtn) {
     googleSaveClientIdBtn.addEventListener('click', () => {
       const val = googleClientIdInput ? googleClientIdInput.value.trim() : '';
+      const check = validateOAuthClientIdFormat(val);
       DB.setConfiguredClientId(val);
+      if (authClientCheckBadge) {
+        authClientCheckBadge.textContent = check.valid ? 'ID Format Valid ✓' : 'Invalid Format';
+        authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
+      }
+      if (googleAuthError) googleAuthError.hidden = true;
       if (googleAuthStatus) {
-        googleAuthStatus.textContent = val
-          ? 'Google OAuth Client ID updated cleanly. Click Connect with Google.'
-          : 'Cleared custom Client ID.';
+        googleAuthStatus.textContent = check.message;
       }
     });
   }
   if (googleConnectBtn) {
     googleConnectBtn.addEventListener('click', handleGoogleConnectClick);
   }
+  if (enterLocalModeBtn) {
+    enterLocalModeBtn.addEventListener('click', enterLocalWorkspaceOnly);
+  }
   if (driveSyncNowBtn) {
-    driveSyncNowBtn.addEventListener('click', () => syncPlatformToDriveNow('manual-sync'));
+    driveSyncNowBtn.addEventListener('click', () => {
+      if (!DB.isAuthenticated()) {
+        showGoogleAuthGate('Connect your Client ID first to update Google Drive');
+        return;
+      }
+      syncPlatformToDriveNow('manual-sync');
+    });
+  }
+  if (driveDashboardSyncBtn) {
+    driveDashboardSyncBtn.addEventListener('click', () => {
+      if (!DB.isAuthenticated()) {
+        showGoogleAuthGate('Connect your Client ID first to update Google Drive');
+        return;
+      }
+      syncPlatformToDriveNow('manual-dashboard-sync');
+    });
+  }
+  if (drivePingBtn) {
+    drivePingBtn.addEventListener('click', async () => {
+      if (!DB.isAuthenticated()) {
+        showGoogleAuthGate('Enter your Client ID & click Connect & Ping Google Drive');
+        return;
+      }
+      if (drivePingDetail) drivePingDetail.textContent = 'Pinging Google Drive...';
+      await DB.pingDriveConnection('MANUAL_PING_CHECK');
+      renderDriveStorageDashboardUI();
+    });
   }
   if (driveSignoutBtn) {
     driveSignoutBtn.addEventListener('click', handleGoogleSignOutClick);
