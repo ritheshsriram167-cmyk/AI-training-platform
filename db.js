@@ -281,13 +281,27 @@
 
   async function refreshAccessToken() {
     if (refreshInFlight) return refreshInFlight;
+    const fetchFn = getFetchFn();
     const clientId = getConfiguredClientId();
     const clientSecret = getConfiguredClientSecret();
     const refreshToken = getConfiguredRefreshToken();
-    if (!clientId || !clientSecret || !refreshToken) return false;
 
     refreshInFlight = (async () => {
       try {
+        // 1. Prefer server.py managed refresh (keeps refresh token on server side safely)
+        if (fetchFn && !customTransport) {
+          const stResp = await fetchFn('api/oauth/session/status').catch(() => null);
+          if (stResp && stResp.ok) {
+            const st = await stResp.json().catch(() => null);
+            if (st?.status === 'ready' && st.access_token) {
+              accessToken = st.access_token;
+              tokenExpiresAt = Date.now() + (Number(st.expires_in) || 3500) * 1000;
+              return true;
+            }
+          }
+        }
+        // 2. Client fallback if internal refresh token present
+        if (!clientId || !clientSecret || !refreshToken) return false;
         const tokenRes = await exchangeTokenWithCredentials({
           clientId,
           clientSecret,
@@ -308,7 +322,7 @@
 
   async function ensureFreshAccessToken() {
     if (!accessToken) return;
-    if (tokenExpiresAt > 0 && Date.now() > tokenExpiresAt - 90000 && getConfiguredRefreshToken()) {
+    if (tokenExpiresAt > 0 && Date.now() > tokenExpiresAt - 90000) {
       await refreshAccessToken();
     }
   }
@@ -557,160 +571,22 @@
     return true;
   }
 
-  async function requestOAuthCodeViaPopup(clientId, scopes, redirectUri, promptMode = 'consent') {
-    if (typeof window === 'undefined' || typeof window.open !== 'function') {
-      throw new Error('Browser popup unavailable — provide Refresh Token alongside Client ID and Client Secret.');
-    }
-    const stateNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-    const authParams = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      response_type: 'code',
-      scope: scopes,
-      access_type: 'offline',
-      prompt: promptMode,
-      include_granted_scopes: 'true',
-      state: stateNonce,
-    });
-    const authUrl = `${OAUTH_AUTH_URL}?${authParams.toString()}`;
-    const width = 520;
-    const height = 650;
-    const left = Math.max(0, Math.round((window.screen?.width || 1280) / 2 - width / 2));
-    const top = Math.max(0, Math.round((window.screen?.height || 800) / 2 - height / 2));
-    const popup = window.open(
-      authUrl,
-      'nn_oauth_secret_popup',
-      `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
-    );
-    if (!popup) {
-      throw new Error('Authorization popup was blocked by browser. Allow popups or paste a Refresh Token directly.');
-    }
-
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        window.removeEventListener('message', onMsg);
-        clearInterval(pollTimer);
-        clearTimeout(timeoutTimer);
-      };
-      const finishErr = (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        try {
-          if (!popup.closed) popup.close();
-        } catch (_) {}
-        reject(err);
-      };
-      const onMsg = (ev) => {
-        if (ev.origin !== window.location.origin) return;
-        const d = ev.data;
-        if (!d || d.type !== 'nn_oauth_callback' || d.state !== stateNonce) return;
-        if (settled) return;
-        settled = true;
-        cleanup();
-        try {
-          if (!popup.closed) popup.close();
-        } catch (_) {}
-        if (d.error) {
-          if (d.error === 'access_denied') {
-            reject(new Error('Error 403 (access_denied): Add your email under Google Cloud Audience → Test users.'));
-          } else {
-            reject(new Error(d.error_description || d.error || 'OAuth authorization failed'));
-          }
-          return;
-        }
-        if (!d.code) {
-          reject(new Error('No authorization code returned by Google OAuth.'));
-          return;
-        }
-        resolve(d.code);
-      };
-      const pollTimer = setInterval(() => {
-        try {
-          if (popup.closed) {
-            finishErr(new Error('OAuth authorization window was closed before completing connection.'));
-          }
-        } catch (_) {}
-      }, 450);
-      const timeoutTimer = setTimeout(() => {
-        finishErr(new Error('OAuth authorization timed out after 3 minutes.'));
-      }, 180000);
-      window.addEventListener('message', onMsg);
-    });
-  }
-
-  /**
-   * Connects to Google Drive & Userinfo using OAuth 2.0 Client ID + Client Secret
-   * (either directly with a Refresh Token, Authorization Code, or 1-click consent exchange).
-   */
-  async function connectWithCredentials(options = {}) {
-    const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
-    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
-    const providedRefresh = options.refreshToken !== undefined
-      ? setConfiguredRefreshToken(options.refreshToken)
-      : getConfiguredRefreshToken();
-    const authCode = String(options.code || '').trim();
-    const redirectUri = String(options.redirectUri || getRedirectUri()).trim();
-    const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
-
-    if (!customTransport) {
-      if (!clientId) {
-        throw new Error('Client ID is required. Enter your *.apps.googleusercontent.com Client ID.');
-      }
-      if (!clientSecret) {
-        throw new Error('Client Secret is required. Enter your Google OAuth Client Secret (GOCSPX-...).');
-      }
-    }
-
-    let tokenRes = null;
-    if (customTransport && typeof customTransport.requestToken === 'function') {
-      tokenRes = await customTransport.requestToken({
-        clientId,
-        clientSecret,
-        refreshToken: providedRefresh,
-        code: authCode,
-        redirectUri,
-        scope: scopes,
-      });
-    } else if (providedRefresh) {
-      tokenRes = await exchangeTokenWithCredentials({
-        clientId,
-        clientSecret,
-        refreshToken: providedRefresh,
-      });
-    } else if (authCode) {
-      tokenRes = await exchangeTokenWithCredentials({
-        clientId,
-        clientSecret,
-        code: authCode,
-        redirectUri,
-      });
-    } else {
-      const code = await requestOAuthCodeViaPopup(clientId, scopes, redirectUri, options.prompt ?? 'consent');
-      tokenRes = await exchangeTokenWithCredentials({
-        clientId,
-        clientSecret,
-        code,
-        redirectUri,
-      });
-    }
-
+  async function finalizeTokenConnection(tokenRes) {
     accessToken = tokenRes.access_token;
     tokenExpiresAt = Date.now() + (Number(tokenRes.expires_in) || 3500) * 1000;
     if (tokenRes.refresh_token) {
       setConfiguredRefreshToken(tokenRes.refresh_token);
     }
 
-    // Fetch user identity & Google Drive storage quota
+    // Make USERINFO_URL non-fatal so drive.file-only scopes (e.g. Device Flow) succeed via Drive /about
     const [profile, about] = await Promise.all([
-      driveJsonFetch(USERINFO_URL),
+      driveJsonFetch(USERINFO_URL).catch(() => null),
       driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`),
     ]);
 
     currentUser = {
-      email: profile?.email || about?.user?.emailAddress || 'google-user',
-      name: profile?.name || about?.user?.displayName || profile?.email || 'Google User',
+      email: profile?.email || about?.user?.emailAddress || 'google-drive-user',
+      name: profile?.name || about?.user?.displayName || profile?.email || about?.user?.emailAddress || 'Google Drive User',
       picture: profile?.picture || about?.user?.photoLink || '',
       sub: profile?.sub || '',
     };
@@ -727,10 +603,8 @@
     await ensureFolderTree();
     await purgeLegacyLocalStorage();
 
-    // Verify Google Drive is actively responding by sending a real ping payload + reading response
+    // Verify Google Drive is actively responding by sending a real ping payload
     const ping = await pingDriveConnection();
-
-    // Preload meta, recovery checkpoint, and recent logs cleanly
     await Promise.all([loadMetaSnapshot(), loadRecoveryFromDrive(), loadLogsFromDrive()]);
 
     return {
@@ -738,9 +612,249 @@
       quota: getDriveQuota(),
       ping,
       folderId: folderIds.root,
-      hasRefreshToken: Boolean(getConfiguredRefreshToken()),
-      refreshToken: getConfiguredRefreshToken(),
     };
+  }
+
+  async function restoreServerOAuthSession() {
+    const fetchFn = getFetchFn();
+    if (!fetchFn || customTransport) return null;
+    try {
+      const resp = await fetchFn('api/oauth/session/status');
+      if (!resp.ok) return null;
+      const st = await resp.json().catch(() => null);
+      if (st?.status === 'ready' && st.access_token) {
+        if (st.client_id) setConfiguredClientId(st.client_id);
+        return await finalizeTokenConnection(st);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function runServerBackedWebOAuth({ clientId, clientSecret, scopes, redirectUri, sameTab = false, onAuthUrl = null }) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+
+    const stateNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const startResp = await fetchFn('api/oauth/session/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId,
+        clientSecret,
+        redirectUri,
+        state: stateNonce,
+        scope: scopes,
+      }),
+    });
+    if (!startResp.ok) {
+      const errData = await startResp.json().catch(() => null);
+      throw new Error(errData?.error_description || 'Start OAuth session failed (make sure server.py is running).');
+    }
+    const startData = await startResp.json();
+    const authUrl = startData.authUrl;
+    if (typeof onAuthUrl === 'function') {
+      onAuthUrl(authUrl, stateNonce);
+    }
+
+    if (sameTab && typeof window !== 'undefined') {
+      window.location.href = authUrl;
+      return new Promise(() => {}); // Page navigates cleanly to Google consent & bounces back via /api/oauth/callback
+    }
+
+    const authTab = typeof window !== 'undefined' ? window.open(authUrl, '_blank') : null;
+
+    // Wait via BOTH postMessage AND server polling (resilient even when Google clears window.opener)
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let pollId = null;
+      let msgHandler = null;
+      let timeoutId = null;
+
+      const cleanup = () => {
+        if (pollId) clearInterval(pollId);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (msgHandler && typeof window !== 'undefined') {
+          window.removeEventListener('message', msgHandler);
+        }
+      };
+
+      const finishOk = (tokenRes) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          if (authTab && !authTab.closed) authTab.close();
+        } catch (_) {}
+        resolve(tokenRes);
+      };
+
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      msgHandler = async (ev) => {
+        if (typeof window === 'undefined' || ev.origin !== window.location.origin) return;
+        const d = ev.data;
+        if (!d || d.type !== 'nn_oauth_callback' || d.state !== stateNonce) return;
+        if (d.error) {
+          finishErr(new Error(d.error_description || d.error));
+          return;
+        }
+        if (d.serverExchanged) {
+          const st = await fetchFn(`api/oauth/session/status?state=${encodeURIComponent(stateNonce)}`).then((r) => r.json()).catch(() => null);
+          if (st?.status === 'ready' && st.access_token) {
+            finishOk(st);
+            return;
+          }
+        }
+        if (d.code) {
+          try {
+            const tok = await exchangeTokenWithCredentials({
+              clientId,
+              clientSecret,
+              code: d.code,
+              redirectUri,
+            });
+            finishOk(tok);
+          } catch (err) {
+            finishErr(err);
+          }
+        }
+      };
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('message', msgHandler);
+      }
+
+      pollId = setInterval(async () => {
+        try {
+          const stResp = await fetchFn(`api/oauth/session/status?state=${encodeURIComponent(stateNonce)}`);
+          if (!stResp.ok) return;
+          const st = await stResp.json().catch(() => null);
+          if (!st) return;
+          if (st.status === 'ready' && st.access_token) {
+            finishOk(st);
+          } else if (st.status === 'error') {
+            finishErr(new Error(st.error_description || st.error || 'Google authorization failed.'));
+          }
+        } catch (_) {}
+      }, 900);
+
+      timeoutId = setTimeout(() => {
+        finishErr(new Error('Authorization timed out (3 min). Approve Google access in the tab or use the Direct Consent Link.'));
+      }, 180000);
+    });
+  }
+
+  async function startDeviceCodeFlow(options = {}) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+    const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
+    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
+    if (!clientId || !clientSecret) {
+      throw new Error('Both Client ID and Client Secret are required.');
+    }
+    const resp = await fetchFn('api/oauth/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, clientSecret }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok) {
+      throw new Error(data?.error_description || data?.error || 'Could not start Google Device verification.');
+    }
+    return data;
+  }
+
+  async function waitForDeviceCodeAuthorization({ clientId, clientSecret, deviceCode, interval = 5, shouldStop = null }) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+    let delayMs = Math.max(5000, (Number(interval) || 5) * 1000);
+    const deadline = Date.now() + 10 * 60 * 1000;
+
+    while (Date.now() < deadline) {
+      if (typeof shouldStop === 'function' && shouldStop()) {
+        throw new Error('Device verification cancelled.');
+      }
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (typeof shouldStop === 'function' && shouldStop()) {
+        throw new Error('Device verification cancelled.');
+      }
+      const resp = await fetchFn('api/oauth/device/poll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId, clientSecret, deviceCode }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!data) continue;
+      if (data.status === 'ready' && data.access_token) {
+        return finalizeTokenConnection(data);
+      }
+      if (data.status === 'error') {
+        throw new Error(data.error_description || data.error || 'Device code authorization failed.');
+      }
+      if (data.slowDown) {
+        delayMs = Math.min(15000, delayMs + 2500);
+      }
+    }
+    throw new Error('Device verification code expired. Click Device Link Connect again.');
+  }
+
+  /**
+   * Connects to personal Google Drive using ONLY Client ID + Client Secret
+   * via server-backed OAuth code exchange (or custom mock transport in tests).
+   */
+  async function connectWithCredentials(options = {}) {
+    const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
+    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
+    const providedRefresh = options.refreshToken !== undefined
+      ? setConfiguredRefreshToken(options.refreshToken)
+      : getConfiguredRefreshToken();
+    const authCode = String(options.code || '').trim();
+    const redirectUri = String(options.redirectUri || getRedirectUri()).trim();
+    const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
+
+    if (!customTransport) {
+      if (!clientId) {
+        throw new Error('Client ID is required.');
+      }
+      if (!clientSecret) {
+        throw new Error('Client Secret is required.');
+      }
+    }
+
+    let tokenRes = null;
+    if (customTransport && typeof customTransport.requestToken === 'function') {
+      tokenRes = await customTransport.requestToken({
+        clientId,
+        clientSecret,
+        refreshToken: providedRefresh,
+        code: authCode,
+        redirectUri,
+        scope: scopes,
+      });
+    } else if (authCode) {
+      tokenRes = await exchangeTokenWithCredentials({
+        clientId,
+        clientSecret,
+        code: authCode,
+        redirectUri,
+      });
+    } else {
+      tokenRes = await runServerBackedWebOAuth({
+        clientId,
+        clientSecret,
+        scopes,
+        redirectUri,
+        sameTab: Boolean(options.sameTab),
+        onAuthUrl: options.onAuthUrl,
+      });
+    }
+
+    return finalizeTokenConnection(tokenRes);
   }
 
   function connectWithGoogle(options = {}) {
@@ -827,8 +941,11 @@
     activeRefreshToken = '';
     try {
       const fetchFn = getFetchFn();
-      if (tok && fetchFn && !customTransport) {
-        await fetchFn(`${OAUTH_REVOKE_URL}?token=${encodeURIComponent(tok)}`, { method: 'POST' }).catch(() => {});
+      if (fetchFn && !customTransport) {
+        await fetchFn('api/oauth/session/clear', { method: 'POST' }).catch(() => {});
+        if (tok) {
+          await fetchFn(`${OAUTH_REVOKE_URL}?token=${encodeURIComponent(tok)}`, { method: 'POST' }).catch(() => {});
+        }
       }
     } catch (_) {}
     await purgeLegacyLocalStorage();
@@ -1006,6 +1123,9 @@
     getConfiguredRefreshToken,
     setConfiguredRefreshToken,
     getRedirectUri,
+    restoreServerOAuthSession,
+    startDeviceCodeFlow,
+    waitForDeviceCodeAuthorization,
     connectWithCredentials,
     connectWithGoogle,
     pingDriveConnection,

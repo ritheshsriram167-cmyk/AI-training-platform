@@ -534,6 +534,99 @@ def start_cloudflare_tunnel(port, token="", fixed_public_url=""):
     return proc
 
 
+_OAUTH_STATE = {
+    "lock": threading.Lock(),
+    "pending_auth": {},
+    "pending_results": {},
+    "session": None,
+    "devices": {},
+}
+
+
+def _post_oauth_form(url, form_dict, timeout=15):
+    encoded = urllib.parse.urlencode(form_dict).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=encoded,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        err_txt = err.read().decode("utf-8", errors="replace")
+        try:
+            err_json = json.loads(err_txt)
+        except Exception:
+            err_json = {"error": f"http_{err.code}", "error_description": err_txt[:220]}
+        return err.code, err_json
+    except Exception as exc:
+        return 502, {"error": "oauth_network_error", "error_description": str(exc)[:220]}
+
+
+def _format_oauth_error(err_code, err_desc="", redirect_uri="", flow="web"):
+    code = str(err_code or "").strip()
+    desc = str(err_desc or "").strip()
+    if code == "access_denied":
+        return "Error 403 (access_denied): Add your Gmail under Google Cloud Console -> Audience -> Test users."
+    if code == "redirect_uri_mismatch":
+        return f"Redirect URI mismatch: Copy and add exact URI {redirect_uri} under Authorized redirect URIs in Google Cloud Credentials."
+    if code == "invalid_client":
+        if flow == "device":
+            return "Invalid Client ID/Secret for Device Flow: Create an OAuth Client ID of type 'TVs and Limited Input devices' (or use Web Redirect above with a Web Client ID)."
+        return "Invalid Client ID or Client Secret (invalid_client). Check both keys in Google Cloud Credentials."
+    if code == "unauthorized_client":
+        if flow == "device":
+            return "Client ID is not configured as 'TVs and Limited Input devices'. Either create a TVs/Limited Input Client ID for Device Link, or use Web Redirect with your Web Client ID."
+        return "OAuth client is not authorized for this grant type. Check Client type in Google Cloud Credentials."
+    if code == "invalid_scope":
+        return "Requested scope rejected for Device Flow. Use https://www.googleapis.com/auth/drive.file only."
+    return desc or code or "OAuth authentication failed"
+
+
+def _store_oauth_session(client_id, client_secret, token_data):
+    expires_in = int(token_data.get("expires_in") or 3500)
+    with _OAUTH_STATE["lock"]:
+        prev_refresh = (_OAUTH_STATE.get("session") or {}).get("refresh_token", "")
+        _OAUTH_STATE["session"] = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "access_token": token_data.get("access_token", ""),
+            "refresh_token": token_data.get("refresh_token") or prev_refresh,
+            "expires_at": time.time() + max(60, expires_in),
+            "scope": token_data.get("scope", ""),
+        }
+
+
+def _get_or_refresh_session():
+    with _OAUTH_STATE["lock"]:
+        sess = dict(_OAUTH_STATE["session"]) if _OAUTH_STATE.get("session") else None
+    if not sess or not sess.get("access_token"):
+        return None
+    if time.time() > sess.get("expires_at", 0) - 90 and sess.get("refresh_token") and sess.get("client_id") and sess.get("client_secret"):
+        status_code, res = _post_oauth_form(
+            "https://oauth2.googleapis.com/token",
+            {
+                "client_id": sess["client_id"],
+                "client_secret": sess["client_secret"],
+                "grant_type": "refresh_token",
+                "refresh_token": sess["refresh_token"],
+            },
+        )
+        if status_code == 200 and res.get("access_token"):
+            _store_oauth_session(sess["client_id"], sess["client_secret"], res)
+            with _OAUTH_STATE["lock"]:
+                sess = dict(_OAUTH_STATE["session"])
+        else:
+            return None
+    return {
+        "access_token": sess["access_token"],
+        "expires_in": max(60, int(sess.get("expires_at", time.time() + 3500) - time.time())),
+        "client_id": sess.get("client_id", ""),
+    }
+
+
 class PlatformRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=APP_DIR, **kwargs)
@@ -553,6 +646,19 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return None, ("invalid_content_length", 400)
+        if length <= 0 or length > 32768:
+            return None, ("invalid_payload_size", 400)
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            return data, None
+        except Exception:
+            return None, ("invalid_json", 400)
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -577,30 +683,100 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         if clean_path == "/api/updater" or clean_path.endswith("/api/updater"):
             self._send_json(200, ACTIVE_UPDATER_INFO)
             return
+        if clean_path == "/api/oauth/session/status" or clean_path.endswith("/api/oauth/session/status"):
+            query = urllib.parse.urlparse(self.path).query
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            req_state = (qs.get("state") or [""])[0].strip()
+            if req_state:
+                with _OAUTH_STATE["lock"]:
+                    res_entry = _OAUTH_STATE["pending_results"].get(req_state)
+                    is_pending = req_state in _OAUTH_STATE["pending_auth"]
+                if res_entry:
+                    if res_entry.get("status") == "error":
+                        self._send_json(200, {"ok": False, **res_entry})
+                        return
+                    if res_entry.get("status") == "ready":
+                        sess = _get_or_refresh_session()
+                        if sess:
+                            self._send_json(200, {"ok": True, "status": "ready", **sess})
+                            return
+                if is_pending:
+                    self._send_json(200, {"ok": True, "status": "pending"})
+                    return
+            sess = _get_or_refresh_session()
+            if sess:
+                self._send_json(200, {"ok": True, "status": "ready", **sess})
+                return
+            self._send_json(200, {"ok": True, "status": "idle"})
+            return
+
         if clean_path == "/api/oauth/callback" or clean_path.endswith("/api/oauth/callback"):
             query = urllib.parse.urlparse(self.path).query
             qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            code = (qs.get("code") or [""])[0]
+            state_val = (qs.get("state") or [""])[0]
+            err = (qs.get("error") or [""])[0]
+            err_desc = (qs.get("error_description") or [""])[0]
+
+            server_exchanged = False
+            friendly_err = ""
+            pending_cfg = None
+            if state_val:
+                with _OAUTH_STATE["lock"]:
+                    pending_cfg = _OAUTH_STATE["pending_auth"].pop(state_val, None)
+
+            if err:
+                friendly_err = _format_oauth_error(err, err_desc, pending_cfg.get("redirect_uri", "") if pending_cfg else "", "web")
+                if state_val:
+                    with _OAUTH_STATE["lock"]:
+                        _OAUTH_STATE["pending_results"][state_val] = {"status": "error", "error": err, "error_description": friendly_err}
+            elif code and pending_cfg:
+                st_code, tok_res = _post_oauth_form(
+                    "https://oauth2.googleapis.com/token",
+                    {
+                        "client_id": pending_cfg["client_id"],
+                        "client_secret": pending_cfg["client_secret"],
+                        "code": code,
+                        "redirect_uri": pending_cfg["redirect_uri"],
+                        "grant_type": "authorization_code",
+                    },
+                )
+                if st_code == 200 and tok_res.get("access_token"):
+                    _store_oauth_session(pending_cfg["client_id"], pending_cfg["client_secret"], tok_res)
+                    with _OAUTH_STATE["lock"]:
+                        _OAUTH_STATE["pending_results"][state_val] = {"status": "ready"}
+                    server_exchanged = True
+                else:
+                    raw_err = tok_res.get("error", "token_exchange_failed")
+                    friendly_err = _format_oauth_error(raw_err, tok_res.get("error_description", ""), pending_cfg["redirect_uri"], "web")
+                    with _OAUTH_STATE["lock"]:
+                        _OAUTH_STATE["pending_results"][state_val] = {"status": "error", "error": raw_err, "error_description": friendly_err}
+
             cb_data = {
                 "type": "nn_oauth_callback",
-                "code": (qs.get("code") or [""])[0],
-                "state": (qs.get("state") or [""])[0],
-                "error": (qs.get("error") or [""])[0],
-                "error_description": (qs.get("error_description") or [""])[0],
+                "code": code,
+                "state": state_val,
+                "error": err,
+                "error_description": friendly_err or err_desc,
+                "serverExchanged": server_exchanged,
             }
             safe_json = json.dumps(cb_data).replace("<", "\\u003c")
             status_msg = (
-                f"Authorization failed: {html_lib.escape(cb_data['error'])}"
-                if cb_data["error"]
-                else ("Authorization code received cleanly — connecting..." if cb_data["code"] else "No authorization code found.")
+                f"Authorization Error: {html_lib.escape(friendly_err or err)}"
+                if (err or friendly_err)
+                else ("Google Drive Connected! Returning to app..." if (server_exchanged or code) else "No authorization code found.")
+            )
+            auto_redirect_js = (
+                "try{if(window.opener&&!window.opener.closed){window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},350);}else{window.location.replace('/');}}catch(e){window.location.replace('/');}"
+                if (server_exchanged or not err)
+                else "try{if(window.opener&&!window.opener.closed){window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},1200);}}catch(e){}"
             )
             page = (
-                "<!DOCTYPE html><html><head><meta charset='utf-8'><title>OAuth Callback</title></head>"
-                "<body style='background:#050507;color:#f5f5f7;font-family:system-ui,sans-serif;padding:28px'>"
-                f"<h3>{status_msg}</h3><p id='msg'>You can close this tab if it does not close automatically.</p>"
-                f"<script>(function(){{var d={safe_json};if(window.opener&&!window.opener.closed){{"
-                "window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},250);"
-                "}else if(d.code){var p=document.createElement('p');p.textContent='Auth Code: '+d.code;document.body.appendChild(p);}"
-                "})();</script></body></html>"
+                "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Google Drive Connection</title></head>"
+                "<body style='background:#050507;color:#f5f5f7;font-family:system-ui,sans-serif;padding:32px;max-width:560px;margin:0 auto'>"
+                f"<h3>{status_msg}</h3>"
+                "<p style='color:#aeaeb2'>If this window does not redirect or close automatically, click <a href='/' style='color:#58a6ff'>Return to AI Training Platform</a>.</p>"
+                f"<script>(function(){{var d={safe_json};if(d.serverExchanged||d.code||d.error){{{auto_redirect_js}}}}})();</script></body></html>"
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -612,26 +788,138 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         clean_path = self.path.split("?", 1)[0]
-        if clean_path != "/api/oauth/token" and not clean_path.endswith("/api/oauth/token"):
-            self._send_json(404, {"ok": False, "error": "not_found"})
+
+        if clean_path == "/api/oauth/session/clear" or clean_path.endswith("/api/oauth/session/clear"):
+            with _OAUTH_STATE["lock"]:
+                _OAUTH_STATE["session"] = None
+                _OAUTH_STATE["pending_auth"].clear()
+                _OAUTH_STATE["pending_results"].clear()
+                _OAUTH_STATE["devices"].clear()
+            self._send_json(200, {"ok": True})
             return
-        try:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-        except ValueError:
-            self._send_json(400, {"ok": False, "error": "invalid_content_length"})
-            return
-        if length <= 0 or length > 32768:
-            self._send_json(400, {"ok": False, "error": "invalid_payload_size"})
-            return
-        raw = self.rfile.read(length)
-        try:
-            req_body = json.loads(raw.decode("utf-8"))
-        except Exception:
-            self._send_json(400, {"ok": False, "error": "invalid_json"})
+
+        req_body, err_info = self._read_json_body()
+        if err_info:
+            self._send_json(err_info[1], {"ok": False, "error": err_info[0]})
             return
 
         client_id = str(req_body.get("clientId") or req_body.get("client_id") or "").strip()
         client_secret = str(req_body.get("clientSecret") or req_body.get("client_secret") or "").strip()
+
+        if clean_path == "/api/oauth/session/start" or clean_path.endswith("/api/oauth/session/start"):
+            redirect_uri = str(req_body.get("redirectUri") or req_body.get("redirect_uri") or "").strip()
+            state_val = str(req_body.get("state") or "").strip()
+            scope = str(req_body.get("scope") or "https://www.googleapis.com/auth/drive.file").strip()
+            if not client_id or not client_secret:
+                self._send_json(400, {"ok": False, "error": "missing_credentials", "error_description": "Both Client ID and Client Secret are required."})
+                return
+            if not state_val:
+                state_val = f"st_{int(time.time()*1000)}"
+            now = time.time()
+            with _OAUTH_STATE["lock"]:
+                for k in list(_OAUTH_STATE["pending_auth"].keys()):
+                    if now - _OAUTH_STATE["pending_auth"][k].get("created_at", 0) > 900:
+                        _OAUTH_STATE["pending_auth"].pop(k, None)
+                _OAUTH_STATE["pending_auth"][state_val] = {
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "redirect_uri": redirect_uri,
+                    "scope": scope,
+                    "created_at": now,
+                }
+                _OAUTH_STATE["pending_results"].pop(state_val, None)
+            params = urllib.parse.urlencode({
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": scope,
+                "access_type": "offline",
+                "prompt": "consent select_account",
+                "include_granted_scopes": "true",
+                "state": state_val,
+            })
+            self._send_json(200, {
+                "ok": True,
+                "state": state_val,
+                "authUrl": f"https://accounts.google.com/o/oauth2/v2/auth?{params}",
+            })
+            return
+
+        if clean_path == "/api/oauth/device/start" or clean_path.endswith("/api/oauth/device/start"):
+            if not client_id or not client_secret:
+                self._send_json(400, {"ok": False, "error": "missing_credentials", "error_description": "Both Client ID and Client Secret are required."})
+                return
+            st_code, res = _post_oauth_form(
+                "https://oauth2.googleapis.com/device/code",
+                {
+                    "client_id": client_id,
+                    "scope": "https://www.googleapis.com/auth/drive.file",
+                },
+            )
+            if st_code != 200 or not res.get("device_code"):
+                raw_err = res.get("error", "device_start_failed")
+                msg = _format_oauth_error(raw_err, res.get("error_description", ""), "", "device")
+                self._send_json(400, {"ok": False, "error": raw_err, "error_description": msg})
+                return
+            dev_code = res["device_code"]
+            with _OAUTH_STATE["lock"]:
+                _OAUTH_STATE["devices"][dev_code] = {
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                }
+            self._send_json(200, {
+                "ok": True,
+                "device_code": dev_code,
+                "user_code": res.get("user_code", ""),
+                "verification_url": res.get("verification_url") or "https://www.google.com/device",
+                "expires_in": int(res.get("expires_in") or 1800),
+                "interval": max(5, int(res.get("interval") or 5)),
+            })
+            return
+
+        if clean_path == "/api/oauth/device/poll" or clean_path.endswith("/api/oauth/device/poll"):
+            dev_code = str(req_body.get("deviceCode") or req_body.get("device_code") or "").strip()
+            with _OAUTH_STATE["lock"]:
+                dev_cfg = _OAUTH_STATE["devices"].get(dev_code)
+            cid = client_id or (dev_cfg.get("client_id") if dev_cfg else "")
+            csec = client_secret or (dev_cfg.get("client_secret") if dev_cfg else "")
+            if not dev_code or not cid or not csec:
+                self._send_json(400, {"ok": False, "status": "error", "error_description": "Device flow session missing."})
+                return
+            st_code, res = _post_oauth_form(
+                "https://oauth2.googleapis.com/token",
+                {
+                    "client_id": cid,
+                    "client_secret": csec,
+                    "device_code": dev_code,
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                },
+            )
+            if st_code == 200 and res.get("access_token"):
+                with _OAUTH_STATE["lock"]:
+                    _OAUTH_STATE["devices"].pop(dev_code, None)
+                _store_oauth_session(cid, csec, res)
+                self._send_json(200, {
+                    "ok": True,
+                    "status": "ready",
+                    "access_token": res["access_token"],
+                    "expires_in": int(res.get("expires_in") or 3500),
+                })
+                return
+            err_code = str(res.get("error") or "")
+            if err_code in ("authorization_pending", "slow_down"):
+                self._send_json(200, {"ok": True, "status": "pending", "slowDown": err_code == "slow_down"})
+                return
+            with _OAUTH_STATE["lock"]:
+                _OAUTH_STATE["devices"].pop(dev_code, None)
+            msg = _format_oauth_error(err_code, res.get("error_description", ""), "", "device")
+            self._send_json(200, {"ok": False, "status": "error", "error": err_code, "error_description": msg})
+            return
+
+        if clean_path != "/api/oauth/token" and not clean_path.endswith("/api/oauth/token"):
+            self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+
         refresh_token = str(req_body.get("refreshToken") or req_body.get("refresh_token") or "").strip()
         code = str(req_body.get("code") or "").strip()
         redirect_uri = str(req_body.get("redirectUri") or req_body.get("redirect_uri") or "").strip()
@@ -649,29 +937,16 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
             form["code"] = code
             form["redirect_uri"] = redirect_uri
         else:
-            self._send_json(400, {"ok": False, "error": "missing_grant", "error_description": "Provide refreshToken or authorization code + redirectUri."})
+            self._send_json(400, {"ok": False, "error": "missing_grant", "error_description": "Provide authorization code + redirectUri."})
             return
 
-        encoded = urllib.parse.urlencode(form).encode("utf-8")
-        token_req = urllib.request.Request(
-            "https://oauth2.googleapis.com/token",
-            data=encoded,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(token_req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+        st_code, data = _post_oauth_form("https://oauth2.googleapis.com/token", form)
+        if st_code == 200 and data.get("access_token"):
+            _store_oauth_session(client_id, client_secret, data)
             self._send_json(200, {"ok": True, **data})
-        except urllib.error.HTTPError as err:
-            err_txt = err.read().decode("utf-8", errors="replace")
-            try:
-                err_json = json.loads(err_txt)
-            except Exception:
-                err_json = {"error": f"http_{err.code}", "error_description": err_txt[:220]}
-            self._send_json(400, {"ok": False, **err_json})
-        except Exception as exc:
-            self._send_json(502, {"ok": False, "error": "token_exchange_failed", "error_description": str(exc)[:220]})
+            return
+        raw_err = data.get("error", "token_exchange_failed")
+        self._send_json(400, {"ok": False, **data, "error_description": _format_oauth_error(raw_err, data.get("error_description", ""), redirect_uri, "web")})
 
     def log_message(self, format, *args):
         # Quiet clean request logging unless needed

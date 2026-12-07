@@ -12,7 +12,7 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
   - Scans CPU cores, GPU / CUDA VRAM (via `nvidia-smi` / `torch.cuda` / WebGPU & WebGL fallback), and disk/Drive storage.
   - Strictly partitions CPU lanes into **2 Dedicated Animation Cores** (`OffscreenCanvas` 60fps HiDPI), **Offload & Drive Sync Cores**, and **Remaining Training Workers**.
 - **Personal Cloud Storage via Client ID & Client Secret (OAuth 2.0 Key Exchange)**:
-  - Enter your Google Cloud **Client ID** and **Client Secret** (plus optional **Refresh Token**) to connect directly without relying on the Google GIS login popup (`Verify Keys` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**).
+  - Enter **only** your Google Cloud **Client ID** and **Client Secret** (`Verify` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**). Supports both **Web Client Redirect OAuth** (with server-side callback exchange) and **Device Code OAuth** (zero Redirect URI required for Kaggle dynamic tunnel URLs), persisting the server-side refresh session automatically.
   - Runs everything cleanly **locally** for maximum training speed and flushes batched updates, checkpoints, and status logs into `NeuralPlatform_DB/` **every 10 minutes**.
 
 ---
@@ -241,15 +241,19 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 
 ---
 
-## Google Cloud OAuth Setup (Free $0 · Client ID & Client Secret)
+## Google Cloud OAuth Setup (Free $0 · Client ID & Client Secret Only)
 
-1. Open [Google Auth Platform / Consent](https://console.cloud.google.com/apis/consent) → select **External** → fill App Name & Email → add your Gmail under **Test users** *(complete this BEFORE creating credentials)*.
+1. Open [Google Auth Platform / Audience](https://console.cloud.google.com/auth/audience) (or [OAuth Consent](https://console.cloud.google.com/apis/consent)) → select **External** → fill App Name & Email → under **Test users**, add your Gmail address *(if you skip this, Google blocks sign-in with `Error 403: access_denied`)*.
 2. Enable **Google Drive API**: [drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com).
-3. Go to **Credentials → Create Credentials → OAuth client ID** → **Web application**: [apis/credentials](https://console.cloud.google.com/apis/credentials).
-4. Add your callback URL to **Authorized redirect URIs**:
-   - `http://localhost:8765/api/oauth/callback`
-   - Or `<YOUR_HTTPS_ORIGIN>/api/oauth/callback` for Cloudflare / Kaggle / GitHub Pages.
-5. Copy both your **Client ID** and **Client Secret** (`GOCSPX-...`), paste them into **Connect Google Workspace (Client ID & Secret)**, and click **Connect with Client ID & Secret** (or **Run Locally Only**). After your 1st authorization, the **Refresh Token** auto-fills for zero-popup reconnects.
+3. Choose either connection method in [Credentials → Create Credentials → OAuth client ID](https://console.cloud.google.com/apis/credentials) using **ONLY Client ID + Client Secret**:
+   - **Option A — Web Application (Desktop or Fixed/Current Kaggle URL)**:
+     - Application type: **Web application**
+     - Under **Authorized redirect URIs**, add `http://localhost:8765/api/oauth/callback` (desktop) or copy `<YOUR_CURRENT_HTTPS_ORIGIN>/api/oauth/callback` shown in the login modal when running on Kaggle Cloudflare Tunnel.
+     - Click **Connect with Client ID & Secret**.
+   - **Option B — Device Code (Recommended on Kaggle — Zero Redirect URI Needed)**:
+     - Application type: **TVs and Limited Input devices** *(works with `drive.file` without updating changing `trycloudflare.com` URLs)*.
+     - Paste **Client ID** & **Client Secret** and click **Device Code (No URL Needed)** → open `https://www.google.com/device` and enter the shown 8-character code.
+4. On Google's `"Google hasn't verified this app"` warning screen (normal for personal Testing apps), click **Advanced → Go to <App Name> (unsafe) → Continue** and grant Drive access. After connecting once, the server saves your refresh token automatically (`~/.neural_platform_oauth_session.json`) for zero-popup reloads.
 
 ---
 
@@ -259,4 +263,4 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 python server.py --port 8765
 ```
 
-Open `http://localhost:8765`, enter your **Client ID** and **Client Secret** (or click **Run Locally Only**), and start training.
+Open `http://localhost:8765`, enter **only** your **Client ID** and **Client Secret** (or click **Run Locally Only**), and start training.
