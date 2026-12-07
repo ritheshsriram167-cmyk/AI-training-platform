@@ -61,17 +61,33 @@ for _ in range(40):
 
 ---
 
-## Google Cloud OAuth Setup (Required Once for Google Drive Storage)
+## One-Command Local-First + Cloudflare Tunnel (`localhost:8765` -> Tunnel)
 
-1. Open [Google Cloud Console → APIs & Services](https://console.cloud.google.com/).
-2. Enable **Google Drive API**.
-3. Create an **OAuth 2.0 Client ID** (`Web application`).
-4. Add your app URLs to **Authorized JavaScript origins**, e.g.:
-   - `http://localhost:8765`
-   - Your GitHub Pages / Kaggle HTTPS tunnel URL
-5. Copy the `*.apps.googleusercontent.com` Client ID and either:
-   - Paste it directly into the **Connect with Google → Setup Client ID** box on the login screen, **or**
-   - Set `defaultClientId` in `gdrive-config.js` before pushing.
+Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`, and `server.py --tunnel` punches Cloudflare directly to that same local server:
+
+- **Quick Tunnel (zero account, random HTTPS URL per run)**:
+  ```bash
+  python server.py --port 8765 --tunnel
+  ```
+- **Persistent Fixed Cloudflare URL (recommended — same URL every restart on Laptop & Kaggle)**:
+  1. In Cloudflare Zero Trust → Tunnels, create a Named Tunnel pointing `http://localhost:8765` to your chosen hostname (e.g. `https://ai.yourdomain.com`) and copy the tunnel token.
+  2. Run anywhere:
+     ```bash
+     python server.py --port 8765 --tunnel --tunnel-token YOUR_CLOUDFLARE_TOKEN
+     ```
+- **Alternative Zero-Domain Fixed HTTPS Origin**: Enable **GitHub Pages** on `https://ritheshsriram167-cmyk.github.io/AI-training-platform/` (permanent free HTTPS URL) so your Google OAuth origin never changes!
+
+---
+
+## Google Cloud OAuth Setup (Free $0 · Required Once for Google Drive Storage)
+
+1. Open [Google Auth Platform / Consent](https://console.cloud.google.com/apis/consent) → select **External** → fill App Name & Email → add your Gmail under **Test users** *(complete this BEFORE creating the Client ID so creation succeeds!)*.
+2. Enable **Google Drive API**: [drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com).
+3. Go to **Credentials → Create Credentials → OAuth client ID** → **Web application**: [apis/credentials](https://console.cloud.google.com/apis/credentials).
+4. Add your browser URLs to **Authorized JavaScript origins** (leave **Authorized redirect URIs** EMPTY!):
+   - `http://localhost:8765` *(exact, NO trailing slash `/`)*
+   - Plus your fixed Cloudflare / GitHub Pages HTTPS origin once deployed.
+5. Paste the `*.apps.googleusercontent.com` **Client ID** into the login box and click **Connect with Google**.
 
 ---
 

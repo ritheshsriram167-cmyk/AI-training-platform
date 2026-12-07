@@ -5,19 +5,29 @@ Usage:
 """
 
 import argparse
+import atexit
 import ctypes
 from http.server import SimpleHTTPRequestHandler
 import json
 import mimetypes
 import os
 import platform
+import re
 import shutil
 import socketserver
 import subprocess
 import sys
 import threading
+import urllib.request
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+ACTIVE_TUNNEL_INFO = {
+    "enabled": False,
+    "mode": "local",
+    "localUrl": "http://localhost:8765",
+    "publicUrl": "",
+}
 
 
 def detect_environment_name():
@@ -191,7 +201,77 @@ def scan_environment():
         "gpu": detect_gpu_info(),
         "storage": storage,
         "allocation": compute_core_split(total_cores),
+        "tunnel": dict(ACTIVE_TUNNEL_INFO),
     }
+
+
+def resolve_cloudflared_binary():
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    is_win = os.name == "nt"
+    local_bin = os.path.join(APP_DIR, "cloudflared.exe" if is_win else "cloudflared")
+    if os.path.exists(local_bin):
+        return local_bin
+
+    dl_url = (
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+        if is_win
+        else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    )
+    print(f"[Tunnel] Downloading cloudflared binary to {local_bin} ...")
+    urllib.request.urlretrieve(dl_url, local_bin)
+    if not is_win:
+        os.chmod(local_bin, 0o755)
+    return local_bin
+
+
+def start_cloudflare_tunnel(port, token="", fixed_public_url=""):
+    """Binds a Cloudflare Tunnel on top of the local http://localhost:<port> server."""
+    bin_path = resolve_cloudflared_binary()
+    ACTIVE_TUNNEL_INFO["enabled"] = True
+    ACTIVE_TUNNEL_INFO["localUrl"] = f"http://localhost:{port}"
+
+    if token:
+        ACTIVE_TUNNEL_INFO["mode"] = "cloudflare-persistent"
+        if fixed_public_url:
+            ACTIVE_TUNNEL_INFO["publicUrl"] = fixed_public_url.rstrip("/")
+        cmd = [bin_path, "tunnel", "--no-autoupdate", "run", "--token", token]
+    else:
+        ACTIVE_TUNNEL_INFO["mode"] = "cloudflare-quick"
+        cmd = [bin_path, "tunnel", "--no-autoupdate", "--url", f"http://localhost:{port}"]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    atexit.register(lambda: proc.poll() is None and proc.terminate())
+
+    def _watch_tunnel():
+        if not proc.stdout:
+            return
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+            if m:
+                ACTIVE_TUNNEL_INFO["publicUrl"] = m.group(0)
+                print(f"[Tunnel] Cloudflare Quick URL -> {m.group(0)}")
+                print(f"[OAuth] Add origin cleanly (no trailing slash): {m.group(0)}")
+            elif "Registered tunnel connection" in line or "connIndex=" in line:
+                print(f"[Tunnel] {line}")
+
+    watcher = threading.Thread(target=_watch_tunnel, daemon=True)
+    watcher.start()
+    if token and fixed_public_url:
+        print(f"[Tunnel] Persistent Cloudflare Tunnel active -> {ACTIVE_TUNNEL_INFO['publicUrl']}")
+    elif token:
+        print("[Tunnel] Persistent Cloudflare Tunnel active (using domain configured in Cloudflare Zero Trust)")
+    return proc
 
 
 class PlatformRequestHandler(SimpleHTTPRequestHandler):
@@ -201,6 +281,7 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        self.send_header("Access-Control-Allow-Origin", "*")
         super().end_headers()
 
     def guess_type(self, path):
@@ -253,8 +334,20 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--scan-only", action="store_true", help="Print detected hardware JSON and exit")
+    parser.add_argument("--tunnel", action="store_true", help="Punch Cloudflare Tunnel onto local server")
+    parser.add_argument(
+        "--tunnel-token",
+        default=os.environ.get("CLOUDFLARE_TUNNEL_TOKEN", ""),
+        help="Cloudflare Zero Trust Named Tunnel token for one fixed persistent HTTPS URL",
+    )
+    parser.add_argument(
+        "--public-url",
+        default=os.environ.get("PLATFORM_PUBLIC_URL", ""),
+        help="Optional fixed public HTTPS hostname paired with --tunnel-token",
+    )
     args = parser.parse_args()
 
+    ACTIVE_TUNNEL_INFO["localUrl"] = f"http://localhost:{args.port}"
     if args.scan_only:
         print(json.dumps(scan_environment(), indent=2))
         return
@@ -269,13 +362,20 @@ def main():
         f"GPU={env['gpu']['name']} ({env['gpu']['vramTotalMB']} MB VRAM) | "
         f"Storage Free={env['storage']['freeGB']} GB"
     )
-    print(f"[Server] Serving on http://localhost:{args.port} (bind {args.host}:{args.port})")
+    print(f"[Server] Serving locally on http://localhost:{args.port} (bind {args.host}:{args.port})")
+
+    tunnel_proc = None
+    if args.tunnel or args.tunnel_token:
+        tunnel_proc = start_cloudflare_tunnel(args.port, args.tunnel_token, args.public_url)
 
     with ThreadedHTTPServer((args.host, args.port), PlatformRequestHandler) as httpd:
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             print("\n[Server] Shutting down cleanly.")
+        finally:
+            if tunnel_proc and tunnel_proc.poll() is None:
+                tunnel_proc.terminate()
 
 
 if __name__ == "__main__":
