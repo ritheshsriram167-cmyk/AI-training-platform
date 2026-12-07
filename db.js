@@ -356,7 +356,23 @@
     }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      throw new Error(`Google Drive API error (${res.status}): ${txt.slice(0, 220)}`);
+      let parsedMsg = txt;
+      try {
+        const parsed = JSON.parse(txt);
+        if (parsed?.error?.message) parsedMsg = parsed.error.message;
+      } catch (_) {}
+      if (res.status === 403 && /has not been used in project\s+(\d+)/i.test(parsedMsg)) {
+        const projNum = parsedMsg.match(/has not been used in project\s+(\d+)/i)?.[1] || '';
+        throw new Error(
+          `Google Drive API is disabled on project ${projNum}. Open https://console.cloud.google.com/apis/api/drive.googleapis.com/overview?project=${projNum}, click ENABLE, wait 2–5 min, then click Connect with Google again.`
+        );
+      }
+      if (res.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(txt)) {
+        throw new Error(
+          'Google Drive permission checkbox was not checked on Google consent screen. Click Connect with Google again and tick the Drive access box.'
+        );
+      }
+      throw new Error(`Google Drive API error (${res.status}): ${String(parsedMsg).slice(0, 260)}`);
     }
     const ct = res.headers?.get?.('content-type') || '';
     if (res.status === 204) return null;
@@ -603,45 +619,59 @@
       setConfiguredRefreshToken(tokenRes.refresh_token);
     }
 
-    // Make USERINFO_URL non-fatal so drive.file-only scopes (e.g. Device Flow) succeed via Drive /about
-    const [profile, about] = await Promise.all([
-      driveJsonFetch(USERINFO_URL).catch(() => null),
-      driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`),
-    ]);
+    try {
+      // Make USERINFO_URL non-fatal so drive.file-only scopes succeed cleanly via Drive /about
+      const [profile, about] = await Promise.all([
+        driveJsonFetch(USERINFO_URL).catch(() => null),
+        driveJsonFetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user`),
+      ]);
 
-    currentUser = {
-      email: profile?.email || about?.user?.emailAddress || 'google-drive-user',
-      name: profile?.name || about?.user?.displayName || profile?.email || about?.user?.emailAddress || 'Google Drive User',
-      picture: profile?.picture || about?.user?.photoLink || '',
-      sub: profile?.sub || '',
-    };
+      currentUser = {
+        email: profile?.email || about?.user?.emailAddress || 'google-drive-user',
+        name: profile?.name || about?.user?.displayName || profile?.email || about?.user?.emailAddress || 'Google Drive User',
+        picture: profile?.picture || about?.user?.photoLink || '',
+        sub: profile?.sub || '',
+      };
 
-    const sq = about?.storageQuota || {};
-    const limitBytes = Number(sq.limit) || 0;
-    const usageBytes = Number(sq.usage) || 0;
-    driveQuota = {
-      limitBytes,
-      usageBytes,
-      freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
-    };
+      const sq = about?.storageQuota || {};
+      const limitBytes = Number(sq.limit) || 0;
+      const usageBytes = Number(sq.usage) || 0;
+      driveQuota = {
+        limitBytes,
+        usageBytes,
+        freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
+      };
 
-    await ensureFolderTree();
-    await purgeLegacyLocalStorage();
+      await ensureFolderTree();
+      await purgeLegacyLocalStorage();
 
-    // Verify Google Drive is actively responding by sending a real ping payload
-    const ping = await pingDriveConnection();
-    await Promise.all([
-      loadMetaSnapshot().catch(() => null),
-      loadRecoveryFromDrive().catch(() => null),
-      loadLogsFromDrive().catch(() => null),
-    ]);
+      // Verify Google Drive is actively responding by sending a real ping payload
+      const ping = await pingDriveConnection();
+      await Promise.all([
+        loadMetaSnapshot().catch(() => null),
+        loadRecoveryFromDrive().catch(() => null),
+        loadLogsFromDrive().catch(() => null),
+      ]);
 
-    return {
-      user: getCurrentUser(),
-      quota: getDriveQuota(),
-      ping,
-      folderId: folderIds.root,
-    };
+      // Persist validated token on server.py ONLY after Drive & ping checks succeed cleanly
+      if (ping?.responding) {
+        await saveServerTokenSession(tokenRes);
+      }
+
+      return {
+        user: getCurrentUser(),
+        quota: getDriveQuota(),
+        ping,
+        folderId: folderIds.root,
+      };
+    } catch (err) {
+      resetMemoryState();
+      const fetchFn = getFetchFn();
+      if (fetchFn && !customTransport) {
+        await fetchFn('api/oauth/session/clear', { method: 'POST' }).catch(() => null);
+      }
+      throw err;
+    }
   }
 
   async function restoreServerOAuthSession() {
@@ -695,7 +725,9 @@
   }
 
   async function requestGisAccessToken(clientId, scopes) {
-    const oauth2 = await waitForGisOAuthReady(3500);
+    const oauth2 = globalScope.google?.accounts?.oauth2?.initTokenClient
+      ? globalScope.google.accounts.oauth2
+      : await waitForGisOAuthReady(2200);
     if (!oauth2) {
       const err = new Error('Google Identity Services script unavailable (offline or blocked).');
       err.gisUnavailable = true;
@@ -739,7 +771,6 @@
               );
               return;
             }
-            await saveServerTokenSession(resp);
             resolve(resp);
           },
           error_callback: (err) => {
@@ -748,16 +779,16 @@
             const kind = String(err?.type || err?.message || 'popup_error');
             const out = new Error(
               kind === 'popup_failed_to_open'
-                ? 'Browser blocked the Google sign-in popup. Use Open Here (Same Tab) below to sign in.'
+                ? 'Browser blocked the Google sign-in popup. Click Open Here (Same Tab) below.'
                 : kind === 'popup_closed'
-                  ? 'Google sign-in popup was closed before completing login. Try again or use Open Here (Same Tab).'
+                  ? 'Google sign-in popup was closed before completing login. Click Open Here (Same Tab) or try again.'
                   : `Google sign-in popup error (${kind}).`
             );
             out.gisPopupBlocked = true;
             reject(out);
           },
         });
-        client.requestAccessToken({ prompt: 'select_account' });
+        client.requestAccessToken({ prompt: 'consent select_account' });
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -766,6 +797,20 @@
         }
       }
     });
+  }
+
+  function buildDirectTokenAuthUrl({ clientId, scopes, redirectUri, stateNonce = '' }) {
+    const state = stateNonce || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const qs = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'token',
+      scope: scopes,
+      prompt: 'consent select_account',
+      include_granted_scopes: 'true',
+      state,
+    });
+    return { authUrl: `${OAUTH_AUTH_URL}?${qs.toString()}`, state };
   }
 
   async function buildRedirectTokenAuthUrl({ clientId, scopes, redirectUri, stateNonce = '' }) {
@@ -787,16 +832,7 @@
         if (startData?.authUrl) return { authUrl: startData.authUrl, state };
       }
     }
-    const qs = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      response_type: 'token',
-      scope: scopes,
-      prompt: 'consent select_account',
-      include_granted_scopes: 'true',
-      state,
-    });
-    return { authUrl: `${OAUTH_AUTH_URL}?${qs.toString()}`, state };
+    return buildDirectTokenAuthUrl({ clientId, scopes, redirectUri, stateNonce: state });
   }
 
   async function runServerBackedWebOAuth({ clientId, clientSecret = '', scopes, redirectUri, sameTab = false, onAuthUrl = null }) {
@@ -808,16 +844,17 @@
       scopes,
       redirectUri,
     });
-    if (typeof onAuthUrl === 'function') {
-      onAuthUrl(authUrl, stateNonce);
-    }
 
     if (sameTab && typeof window !== 'undefined') {
+      if (typeof onAuthUrl === 'function') onAuthUrl(authUrl, stateNonce, false);
       window.location.href = authUrl;
       return new Promise(() => {}); // Page navigates cleanly to Google consent & bounces back via /api/oauth/callback
     }
 
     const authTab = typeof window !== 'undefined' ? window.open(authUrl, '_blank') : null;
+    if (typeof onAuthUrl === 'function') {
+      onAuthUrl(authUrl, stateNonce, !authTab);
+    }
 
     // Wait via BOTH postMessage AND server polling (resilient even when Google clears window.opener)
     return new Promise((resolve, reject) => {
@@ -925,7 +962,9 @@
     }
 
     if (typeof options.onFallbackUrl === 'function' && !customTransport) {
-      buildRedirectTokenAuthUrl({ clientId, scopes, redirectUri })
+      const syncFallback = buildDirectTokenAuthUrl({ clientId, scopes, redirectUri });
+      options.onFallbackUrl(syncFallback.authUrl);
+      buildRedirectTokenAuthUrl({ clientId, scopes, redirectUri, stateNonce: syncFallback.state })
         .then(({ authUrl }) => options.onFallbackUrl(authUrl))
         .catch(() => {});
     }

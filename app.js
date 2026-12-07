@@ -7601,7 +7601,7 @@
     if (driveAccountBar) driveAccountBar.hidden = false;
     if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode';
     if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Offline 10m';
-    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect Keys';
+    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect Google';
     if (state.projects.length === 0) {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
       state.projects = [initialProject];
@@ -7726,10 +7726,16 @@
             webAuthFallbackLink.href = url;
           }
         },
-        onAuthUrl: (url) => {
+        onAuthUrl: (url, _st, popupBlocked) => {
           preparedFallbackUrl = url;
           if (myRun === activeAuthRunToken) {
             wireFallbackRedirectControls(url, creds.clientId);
+            if (popupBlocked) {
+              setAuthButtonsBusy(false);
+              if (googleAuthStatus) {
+                googleAuthStatus.textContent = 'Popup blocked by browser — click Open Here (Same Tab) or Open Google Tab below.';
+              }
+            }
           }
         },
       });
