@@ -363,8 +363,12 @@
       } catch (_) {}
       if (res.status === 403 && /has not been used in project\s+(\d+)/i.test(parsedMsg)) {
         const projNum = parsedMsg.match(/has not been used in project\s+(\d+)/i)?.[1] || '';
+        const cidProj = (getConfiguredClientId().match(/^(\d+)-/) || [])[1] || '';
+        const mismatchNote = cidProj && projNum && cidProj !== projNum
+          ? ` (Note: current Client ID #${cidProj} vs API project #${projNum})`
+          : '';
         throw new Error(
-          `Google Drive API is disabled on project ${projNum}. Open https://console.cloud.google.com/apis/api/drive.googleapis.com/overview?project=${projNum}, click ENABLE, wait 2–5 min, then click Connect with Google again.`
+          `Google Drive API is disabled on project ${projNum}${mismatchNote}. Open https://console.cloud.google.com/apis/api/drive.googleapis.com/overview?project=${projNum}, click ENABLE, wait 2–5 min, then click Connect with Google again.`
         );
       }
       if (res.status === 403 && /insufficient|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(txt)) {

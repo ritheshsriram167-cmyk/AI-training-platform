@@ -7557,6 +7557,11 @@
     }
   }
 
+  function extractProjectNumberFromClientId(clientId) {
+    const m = String(clientId || '').trim().match(/^(\d+)-/);
+    return m ? m[1] : '';
+  }
+
   function validateOAuthCredentials(clientId) {
     const idVal = String(clientId || '').trim();
     if (!idVal) {
@@ -7568,9 +7573,11 @@
         message: 'Client ID must end in .apps.googleusercontent.com (from Google Cloud Credentials).',
       };
     }
+    const projNum = extractProjectNumberFromClientId(idVal);
     return {
       valid: true,
-      message: 'Client ID Verified ✓ · Click Connect with Google below.',
+      projectNumber: projNum,
+      message: `Client ID Verified ✓${projNum ? ` (GCP Project #${projNum})` : ''} · Click Connect with Google below.`,
     };
   }
 
