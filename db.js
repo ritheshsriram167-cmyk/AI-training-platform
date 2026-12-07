@@ -739,6 +739,22 @@
     }
     return new Promise((resolve, reject) => {
       let settled = false;
+      const timerId = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          const out = new Error('Google sign-in popup timed out or did not finish. Use Open Here (Same Tab) below.');
+          out.gisPopupBlocked = true;
+          reject(out);
+        }
+      }, 120000);
+      const doneResolve = (val) => {
+        clearTimeout(timerId);
+        resolve(val);
+      };
+      const doneReject = (err) => {
+        clearTimeout(timerId);
+        reject(err);
+      };
       try {
         const client = oauth2.initTokenClient({
           client_id: clientId,
@@ -749,18 +765,18 @@
             if (!resp || resp.error) {
               const errCode = String(resp?.error || '');
               if (errCode === 'access_denied') {
-                reject(
+                doneReject(
                   new Error(
                     'Error 403 (access_denied): Add your Gmail under Google Cloud Console -> Audience -> Test users.'
                   )
                 );
                 return;
               }
-              reject(new Error(resp?.error_description || errCode || 'Google authorization was cancelled.'));
+              doneReject(new Error(resp?.error_description || errCode || 'Google authorization was cancelled.'));
               return;
             }
             if (!resp.access_token) {
-              reject(new Error('Google did not return an access token.'));
+              doneReject(new Error('Google did not return an access token.'));
               return;
             }
             const hasDriveScope =
@@ -768,14 +784,14 @@
                 ? oauth2.hasGrantedAllScopes(resp, 'https://www.googleapis.com/auth/drive.file')
                 : (!resp.scope || String(resp.scope).toLowerCase().includes('drive'));
             if (!hasDriveScope) {
-              reject(
+              doneReject(
                 new Error(
                   'Google Drive permission checkbox was NOT ticked during sign-in. Re-connect and check the Drive access box.'
                 )
               );
               return;
             }
-            resolve(resp);
+            doneResolve(resp);
           },
           error_callback: (err) => {
             if (settled) return;
@@ -789,7 +805,7 @@
                   : `Google sign-in popup error (${kind}).`
             );
             out.gisPopupBlocked = true;
-            reject(out);
+            doneReject(out);
           },
         });
         client.requestAccessToken({ prompt: 'consent select_account' });
@@ -797,7 +813,7 @@
         if (!settled) {
           settled = true;
           err.gisPopupBlocked = true;
-          reject(err);
+          doneReject(err);
         }
       }
     });

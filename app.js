@@ -267,6 +267,7 @@
   const copyRedirectUriBtn = document.getElementById('copy-redirect-uri-btn');
   const copyCallbackUriBtn = document.getElementById('copy-callback-uri-btn');
   const googleSaveClientIdBtn = document.getElementById('google-save-client-id-btn');
+  const googleClearIdBtn = document.getElementById('google-clear-id-btn');
   const authOriginCode = document.getElementById('auth-origin-code');
   const authCallbackCode = document.getElementById('auth-callback-code');
   const googleAuthLiveBox = document.getElementById('google-auth-live-box');
@@ -7719,6 +7720,14 @@
 
     const myRun = ++activeAuthRunToken;
     setAuthButtonsBusy(true);
+    const unlockTimer = setTimeout(() => {
+      if (myRun === activeAuthRunToken) {
+        setAuthButtonsBusy(false);
+        if (googleAuthLiveBox && !googleAuthLiveBox.hidden && googleAuthStatus) {
+          googleAuthStatus.textContent = 'Finish in the Google popup, or use Open Here (Same Tab) / Open Google Tab below.';
+        }
+      }
+    }, 2500);
     if (googleAuthStatus) {
       googleAuthStatus.textContent = 'Opening Google authorization... Approve Drive access, then return here.';
     }
@@ -7729,8 +7738,8 @@
         clientId: creds.clientId,
         onFallbackUrl: (url) => {
           preparedFallbackUrl = url;
-          if (myRun === activeAuthRunToken && webAuthFallbackLink) {
-            webAuthFallbackLink.href = url;
+          if (myRun === activeAuthRunToken) {
+            wireFallbackRedirectControls(url, creds.clientId);
           }
         },
         onAuthUrl: (url, _st, popupBlocked) => {
@@ -7762,6 +7771,7 @@
       }
       renderDriveStorageDashboardUI();
     } finally {
+      clearTimeout(unlockTimer);
       setAuthButtonsBusy(false);
     }
   }
@@ -7895,6 +7905,25 @@
       if (googleAuthError) googleAuthError.hidden = true;
       if (googleAuthStatus) {
         googleAuthStatus.textContent = check.message;
+      }
+    });
+  }
+  if (googleClearIdBtn) {
+    googleClearIdBtn.addEventListener('click', async () => {
+      activeAuthRunToken += 1;
+      setAuthButtonsBusy(false);
+      if (googleClientIdInput) googleClientIdInput.value = '';
+      DB.setConfiguredClientId('');
+      await DB.signOut().catch(() => {});
+      if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
+      if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
+      if (googleAuthError) googleAuthError.hidden = true;
+      if (authClientCheckBadge) {
+        authClientCheckBadge.textContent = 'Enter Client ID';
+        authClientCheckBadge.className = 'compute-pill';
+      }
+      if (googleAuthStatus) {
+        googleAuthStatus.textContent = 'Cleared saved Client ID and cached session. Paste your active Client ID above.';
       }
     });
   }
