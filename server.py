@@ -8,6 +8,7 @@ import argparse
 import atexit
 import ctypes
 from http.server import SimpleHTTPRequestHandler
+import html as html_lib
 import json
 import mimetypes
 import os
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -393,7 +396,21 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         super().end_headers()
+
+    def _send_json(self, status_code, payload_obj):
+        payload = json.dumps(payload_obj).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.end_headers()
 
     def guess_type(self, path):
         if path.endswith(".js") or path.endswith(".mjs"):
@@ -406,30 +423,109 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         clean_path = self.path.split("?", 1)[0]
         if clean_path == "/api/env" or clean_path.endswith("/api/env"):
-            payload = json.dumps(scan_environment()).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_json(200, scan_environment())
             return
         if clean_path == "/api/health" or clean_path.endswith("/api/health"):
-            payload = json.dumps({"ok": True, "service": "ai-training-platform"}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_json(200, {"ok": True, "service": "ai-training-platform"})
             return
         if clean_path == "/api/updater" or clean_path.endswith("/api/updater"):
-            payload = json.dumps(ACTIVE_UPDATER_INFO).encode("utf-8")
+            self._send_json(200, ACTIVE_UPDATER_INFO)
+            return
+        if clean_path == "/api/oauth/callback" or clean_path.endswith("/api/oauth/callback"):
+            query = urllib.parse.urlparse(self.path).query
+            qs = urllib.parse.parse_qs(query, keep_blank_values=True)
+            cb_data = {
+                "type": "nn_oauth_callback",
+                "code": (qs.get("code") or [""])[0],
+                "state": (qs.get("state") or [""])[0],
+                "error": (qs.get("error") or [""])[0],
+                "error_description": (qs.get("error_description") or [""])[0],
+            }
+            safe_json = json.dumps(cb_data).replace("<", "\\u003c")
+            status_msg = (
+                f"Authorization failed: {html_lib.escape(cb_data['error'])}"
+                if cb_data["error"]
+                else ("Authorization code received cleanly — connecting..." if cb_data["code"] else "No authorization code found.")
+            )
+            page = (
+                "<!DOCTYPE html><html><head><meta charset='utf-8'><title>OAuth Callback</title></head>"
+                "<body style='background:#050507;color:#f5f5f7;font-family:system-ui,sans-serif;padding:28px'>"
+                f"<h3>{status_msg}</h3><p id='msg'>You can close this tab if it does not close automatically.</p>"
+                f"<script>(function(){{var d={safe_json};if(window.opener&&!window.opener.closed){{"
+                "window.opener.postMessage(d,window.location.origin);setTimeout(function(){window.close();},250);"
+                "}else if(d.code){var p=document.createElement('p');p.textContent='Auth Code: '+d.code;document.body.appendChild(p);}"
+                "})();</script></body></html>"
+            ).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
             self.end_headers()
-            self.wfile.write(payload)
+            self.wfile.write(page)
             return
         return super().do_GET()
+
+    def do_POST(self):
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path != "/api/oauth/token" and not clean_path.endswith("/api/oauth/token"):
+            self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+            return
+        if length <= 0 or length > 32768:
+            self._send_json(400, {"ok": False, "error": "invalid_payload_size"})
+            return
+        raw = self.rfile.read(length)
+        try:
+            req_body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "invalid_json"})
+            return
+
+        client_id = str(req_body.get("clientId") or req_body.get("client_id") or "").strip()
+        client_secret = str(req_body.get("clientSecret") or req_body.get("client_secret") or "").strip()
+        refresh_token = str(req_body.get("refreshToken") or req_body.get("refresh_token") or "").strip()
+        code = str(req_body.get("code") or "").strip()
+        redirect_uri = str(req_body.get("redirectUri") or req_body.get("redirect_uri") or "").strip()
+
+        if not client_id or not client_secret:
+            self._send_json(400, {"ok": False, "error": "missing_credentials", "error_description": "Both Client ID and Client Secret are required."})
+            return
+
+        form = {"client_id": client_id, "client_secret": client_secret}
+        if refresh_token:
+            form["grant_type"] = "refresh_token"
+            form["refresh_token"] = refresh_token
+        elif code and redirect_uri:
+            form["grant_type"] = "authorization_code"
+            form["code"] = code
+            form["redirect_uri"] = redirect_uri
+        else:
+            self._send_json(400, {"ok": False, "error": "missing_grant", "error_description": "Provide refreshToken or authorization code + redirectUri."})
+            return
+
+        encoded = urllib.parse.urlencode(form).encode("utf-8")
+        token_req = urllib.request.Request(
+            "https://oauth2.googleapis.com/token",
+            data=encoded,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(token_req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            self._send_json(200, {"ok": True, **data})
+        except urllib.error.HTTPError as err:
+            err_txt = err.read().decode("utf-8", errors="replace")
+            try:
+                err_json = json.loads(err_txt)
+            except Exception:
+                err_json = {"error": f"http_{err.code}", "error_description": err_txt[:220]}
+            self._send_json(400, {"ok": False, **err_json})
+        except Exception as exc:
+            self._send_json(502, {"ok": False, "error": "token_exchange_failed", "error_description": str(exc)[:220]})
 
     def log_message(self, format, *args):
         # Quiet clean request logging unless needed

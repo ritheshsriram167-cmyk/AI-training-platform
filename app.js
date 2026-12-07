@@ -215,6 +215,10 @@
   const authEnvBadge = document.getElementById('auth-env-badge');
   const authEnvSummary = document.getElementById('auth-env-summary');
   const googleClientIdInput = document.getElementById('google-client-id-input');
+  const googleClientSecretInput = document.getElementById('google-client-secret-input');
+  const googleRefreshTokenInput = document.getElementById('google-refresh-token-input');
+  const toggleSecretVisBtn = document.getElementById('toggle-secret-vis-btn');
+  const copyRedirectUriBtn = document.getElementById('copy-redirect-uri-btn');
   const googleSaveClientIdBtn = document.getElementById('google-save-client-id-btn');
   const authOriginCode = document.getElementById('auth-origin-code');
   const googleAuthStatus = document.getElementById('google-auth-status');
@@ -1169,13 +1173,13 @@
         drivePingBadge.textContent = state.driveLocalMode ? 'Local Mode' : 'Disconnected';
         drivePingBadge.className = 'compute-pill';
       }
-      if (envDriveQuotaVal) envDriveQuotaVal.textContent = 'Connect Client ID';
+      if (envDriveQuotaVal) envDriveQuotaVal.textContent = 'Connect Keys';
       if (driveUsedTotalVal) driveUsedTotalVal.textContent = '-';
       if (driveQuotaBar) driveQuotaBar.style.width = '0%';
       if (drivePingDetail) {
         drivePingDetail.textContent = state.driveLocalMode
-          ? 'Running locally · Click Ping to Connect with ID'
-          : 'Connect with ID or run locally';
+          ? 'Running locally · Click Ping to connect keys'
+          : 'Connect Client ID & Secret or run locally';
       }
       return;
     }
@@ -7188,22 +7192,31 @@
     }
   }
 
-  function validateOAuthClientIdFormat(clientId) {
-    const val = String(clientId || '').trim();
-    if (!val) {
-      return { valid: false, message: 'Enter any Client ID first to verify' };
+  function validateOAuthCredentials(clientId, clientSecret) {
+    const idVal = String(clientId || '').trim();
+    const secretVal = String(clientSecret || '').trim();
+    if (!idVal) {
+      return { valid: false, message: 'Enter your Google OAuth Client ID first.' };
     }
-    if (/^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(val)) {
-      return { valid: true, kind: 'google', message: 'ID Verified ✓ · Click Connect with ID to ping & open' };
+    if (!/^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(idVal)) {
+      return {
+        valid: false,
+        message: 'Client ID must end in .apps.googleusercontent.com (from Google Cloud Credentials).',
+      };
+    }
+    if (!secretVal || secretVal.length < 10) {
+      return {
+        valid: false,
+        message: 'Enter your Google OAuth Client Secret (e.g. GOCSPX-...) alongside Client ID.',
+      };
     }
     return {
-      valid: false,
-      kind: 'unknown',
-      message: 'ID must be a valid Client ID ending in .apps.googleusercontent.com so Drive can respond',
+      valid: true,
+      message: 'Keys Verified ✓ · Click Connect with Client ID & Secret to authenticate Drive.',
     };
   }
 
-  function showGoogleAuthGate(msg = 'Enter Client ID and click Connect with ID') {
+  function showGoogleAuthGate(msg = 'Enter Client ID & Client Secret to connect Google Drive') {
     if (googleAuthOverlay) googleAuthOverlay.hidden = false;
     if (driveAccountBar) driveAccountBar.hidden = true;
     if (googleAuthStatus) googleAuthStatus.textContent = msg;
@@ -7217,7 +7230,7 @@
     if (driveAccountBar) driveAccountBar.hidden = false;
     if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode';
     if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Offline 10m';
-    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect ID';
+    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect Keys';
     if (state.projects.length === 0) {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
       state.projects = [initialProject];
@@ -7231,10 +7244,17 @@
   }
 
   async function handleGoogleConnectClick() {
-    const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : '';
-    const check = validateOAuthClientIdFormat(enteredId || DB.getConfiguredClientId());
+    const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : DB.getConfiguredClientId();
+    const enteredSecret = googleClientSecretInput
+      ? googleClientSecretInput.value.trim()
+      : DB.getConfiguredClientSecret();
+    const enteredRefresh = googleRefreshTokenInput
+      ? googleRefreshTokenInput.value.trim()
+      : DB.getConfiguredRefreshToken();
+
+    const check = validateOAuthCredentials(enteredId, enteredSecret);
     if (authClientCheckBadge) {
-      authClientCheckBadge.textContent = check.valid ? 'ID Verified ✓' : 'Invalid ID';
+      authClientCheckBadge.textContent = check.valid ? 'Keys Verified ✓' : 'Check Keys';
       authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
     }
     if (!check.valid) {
@@ -7245,18 +7265,29 @@
       return;
     }
 
-    if (enteredId) DB.setConfiguredClientId(enteredId);
+    DB.setConfiguredClientId(enteredId);
+    DB.setConfiguredClientSecret(enteredSecret);
+    DB.setConfiguredRefreshToken(enteredRefresh);
 
     if (googleConnectBtn) googleConnectBtn.disabled = true;
     if (googleAuthError) googleAuthError.hidden = true;
     if (googleAuthStatus) {
-      googleAuthStatus.textContent = 'Verifying ID, scanning storage & sending ping message...';
+      googleAuthStatus.textContent = enteredRefresh
+        ? 'Exchanging Client ID, Secret & Refresh Token for Drive access...'
+        : 'Authorizing with Client ID & Secret, scanning storage & pinging Drive...';
     }
 
     try {
-      const conn = await DB.connectWithGoogle({ clientId: enteredId || undefined });
+      const conn = await DB.connectWithCredentials({
+        clientId: enteredId,
+        clientSecret: enteredSecret,
+        refreshToken: enteredRefresh,
+      });
       if (!conn.ping?.responding) {
         throw new Error(`Endpoint did not respond to ping: ${conn.ping?.message || 'No response'}`);
+      }
+      if (googleRefreshTokenInput && conn.refreshToken) {
+        googleRefreshTokenInput.value = conn.refreshToken;
       }
       state.driveLocalMode = false;
       if (authClientCheckBadge) {
@@ -7268,7 +7299,7 @@
           conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
         googleAuthStatus.textContent = `Ping Responding (${conn.ping.latencyMs}ms) · Available Storage: ${freeStr}`;
       }
-      if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'ID Connected';
+      if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Drive Connected';
       if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
       if (driveAccountBar) driveAccountBar.hidden = false;
       if (googleAuthOverlay) googleAuthOverlay.hidden = true;
@@ -7297,10 +7328,10 @@
       renderDriveStorageDashboardUI();
     } catch (err) {
       if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = 'Not Responding';
+        authClientCheckBadge.textContent = 'Auth Error';
         authClientCheckBadge.className = 'compute-pill err';
       }
-      if (googleAuthStatus) googleAuthStatus.textContent = 'Client ID connection or ping failed.';
+      if (googleAuthStatus) googleAuthStatus.textContent = 'Client ID & Secret connection failed.';
       if (googleAuthError) {
         googleAuthError.hidden = false;
         googleAuthError.textContent = err?.message || String(err);
@@ -7313,7 +7344,7 @@
 
   async function handleGoogleSignOutClick() {
     if (!DB.isAuthenticated() && state.driveLocalMode) {
-      showGoogleAuthGate('Enter Client ID and click Connect with ID');
+      showGoogleAuthGate('Enter Client ID & Client Secret to connect Google Drive');
       return;
     }
     if (state.anim) {
@@ -7325,6 +7356,8 @@
     }
     stopDriveAutoSync();
     await DB.signOut();
+    if (googleClientSecretInput) googleClientSecretInput.value = '';
+    if (googleRefreshTokenInput) googleRefreshTokenInput.value = '';
     state.projects = [];
     state.savedFiles = [];
     state.activeProjectId = null;
@@ -7337,7 +7370,7 @@
     state.driveLocalMode = false;
     renderProjectsList();
     renderSavedFilesLibrary();
-    showGoogleAuthGate('Signed out cleanly. All local memory cleared — enter Client ID to connect.');
+    showGoogleAuthGate('Signed out cleanly. Volatile secrets cleared — enter Client ID & Secret to reconnect.');
   }
 
   if (toggleSpecsBtn && specsDashboardBody) {
@@ -7355,13 +7388,39 @@
       scanCloudAndBrowserEnvironment();
     });
   }
+  if (toggleSecretVisBtn && googleClientSecretInput) {
+    toggleSecretVisBtn.addEventListener('click', () => {
+      const showing = googleClientSecretInput.type === 'text';
+      googleClientSecretInput.type = showing ? 'password' : 'text';
+      if (googleRefreshTokenInput) {
+        googleRefreshTokenInput.type = showing ? 'password' : 'text';
+      }
+      toggleSecretVisBtn.textContent = showing ? 'Show' : 'Hide';
+    });
+  }
+  if (copyRedirectUriBtn) {
+    copyRedirectUriBtn.addEventListener('click', async () => {
+      const uri = DB.getRedirectUri();
+      try {
+        await navigator.clipboard.writeText(uri);
+        copyRedirectUriBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyRedirectUriBtn.textContent = 'Copy';
+        }, 1600);
+      } catch (_) {}
+    });
+  }
   if (googleSaveClientIdBtn) {
     googleSaveClientIdBtn.addEventListener('click', () => {
-      const val = googleClientIdInput ? googleClientIdInput.value.trim() : '';
-      const check = validateOAuthClientIdFormat(val);
-      DB.setConfiguredClientId(val);
+      const idVal = googleClientIdInput ? googleClientIdInput.value.trim() : '';
+      const secVal = googleClientSecretInput ? googleClientSecretInput.value.trim() : '';
+      const refVal = googleRefreshTokenInput ? googleRefreshTokenInput.value.trim() : '';
+      const check = validateOAuthCredentials(idVal, secVal);
+      DB.setConfiguredClientId(idVal);
+      DB.setConfiguredClientSecret(secVal);
+      DB.setConfiguredRefreshToken(refVal);
       if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = check.valid ? 'ID Verified ✓' : 'Invalid ID';
+        authClientCheckBadge.textContent = check.valid ? 'Keys Verified ✓' : 'Check Keys';
         authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
       }
       if (googleAuthError) googleAuthError.hidden = true;
@@ -7379,7 +7438,7 @@
   if (driveSyncNowBtn) {
     driveSyncNowBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect with ID first to update storage');
+        showGoogleAuthGate('Connect with Client ID & Client Secret first');
         return;
       }
       syncPlatformToDriveNow('manual-sync');
@@ -7388,7 +7447,7 @@
   if (driveDashboardSyncBtn) {
     driveDashboardSyncBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect with ID first to update storage');
+        showGoogleAuthGate('Connect with Client ID & Client Secret first');
         return;
       }
       syncPlatformToDriveNow('manual-dashboard-sync');
@@ -7397,7 +7456,7 @@
   if (drivePingBtn) {
     drivePingBtn.addEventListener('click', async () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Enter Client ID and click Connect with ID');
+        showGoogleAuthGate('Enter Client ID & Client Secret to connect and ping Drive');
         return;
       }
       if (drivePingDetail) drivePingDetail.textContent = 'Sending daily ping check...';
@@ -7410,15 +7469,21 @@
   }
 
   // =========================================================================
-  // Application Boot (Zero Local Storage · Cloud Scan + Google Auth Gate)
+  // Application Boot (Zero Local Storage · Cloud Scan + Client ID & Secret Gate)
   // =========================================================================
   async function initApp() {
     await DB.purgeLegacyLocalStorage();
-    if (authOriginCode && typeof window !== 'undefined' && window.location) {
-      authOriginCode.textContent = window.location.origin || 'http://localhost:8765';
+    if (authOriginCode) {
+      authOriginCode.textContent = DB.getRedirectUri();
     }
     if (googleClientIdInput) {
       googleClientIdInput.value = DB.getConfiguredClientId();
+    }
+    if (googleClientSecretInput) {
+      googleClientSecretInput.value = DB.getConfiguredClientSecret();
+    }
+    if (googleRefreshTokenInput) {
+      googleRefreshTokenInput.value = DB.getConfiguredRefreshToken();
     }
     await scanCloudAndBrowserEnvironment();
     showGoogleAuthGate();

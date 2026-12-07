@@ -2340,8 +2340,21 @@ body.sidebar-open #sidebar {
   gap: 12px;
 }
 
+.auth-creds-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.copy-uri-btn {
+  padding: 2px 6px;
+  font-size: 9.5px;
+  vertical-align: middle;
+}
+
 @media (max-width: 640px) {
-  .auth-grid-row {
+  .auth-grid-row,
+  .auth-creds-grid {
     grid-template-columns: 1fr;
   }
 }

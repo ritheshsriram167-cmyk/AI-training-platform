@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI Training Platform · Neural, Chatbot &amp; Image Compression</title>
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body class="project-created left-sidebar-open sidebar-open">
   <div id="app">
@@ -881,18 +880,18 @@
     </div>
   </div>
 
-  <!-- Client ID Authentication, Live Ping Check & 10-Min Drive Storage Gate -->
+  <!-- Client ID & Client Secret Authentication, Ping Check & 10-Min Drive Storage Connection -->
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
         <div class="auth-title-wrap">
-          <h2 id="google-auth-title" class="modal-title">Connect with Client ID</h2>
-          <span class="auth-subtitle">Runs locally · Verifies ID, pings &amp; checks daily response · Updates storage every 10 minutes</span>
+          <h2 id="google-auth-title" class="modal-title">Connect Google Workspace (Client ID &amp; Secret)</h2>
+          <span class="auth-subtitle">OAuth 2.0 Key Exchange (No GIS Login SDK) · Runs locally &amp; syncs Drive every 10 minutes</span>
         </div>
-        <span id="auth-client-check-badge" class="compute-pill">Enter Client ID</span>
+        <span id="auth-client-check-badge" class="compute-pill">Enter ID &amp; Secret</span>
       </div>
       <p class="auth-desc">
-        Enter your <strong>Client ID</strong> below and click <strong>Connect with ID</strong>. The platform verifies your ID, scans the cloud storage endpoint, sends a live ping message to confirm it is responding, and opens your <strong>Available Storage Dashboard</strong>.
+        Enter your <strong>Client ID</strong> and <strong>Client Secret</strong> below to connect your personal Google Drive database. If you also enter a <strong>Refresh Token</strong> (or after 1st authorization), future connects run directly with zero browser login popup.
       </p>
 
       <div class="auth-grid-row">
@@ -906,37 +905,64 @@
 
         <div class="auth-env-box">
           <div class="compute-head">
-            <span class="option-label">Free Cloud OAuth Client ID Setup</span>
+            <span class="option-label">OAuth Client ID &amp; Secret Setup</span>
             <span class="compute-pill">Free ($0)</span>
           </div>
           <div class="muted-note auth-steps-note">
-            1. Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Enable Drive API</a><br />
-            2. Create Web Client at <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Credentials</a> (Origin: <code id="auth-origin-code">http://localhost:8765</code>)<br />
-            3. Add your email in <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a>
+            1. Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Enable Drive API</a> &amp; <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Credentials</a><br />
+            2. Add Redirect URI: <code id="auth-origin-code">http://localhost:8765/api/oauth/callback</code> <button id="copy-redirect-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Authorized Redirect URI">Copy</button><br />
+            3. Add Gmail in <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-creds-grid">
+        <div class="modal-field">
+          <label class="section-label" for="google-client-id-input">Client ID</label>
+          <input
+            id="google-client-id-input"
+            class="text-input"
+            type="text"
+            placeholder="xxxx.apps.googleusercontent.com"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="modal-field">
+          <label class="section-label" for="google-client-secret-input">Client Secret</label>
+          <div class="upload-row">
+            <input
+              id="google-client-secret-input"
+              class="text-input"
+              type="password"
+              placeholder="GOCSPX-xxxxxxxxxxxxxxxx"
+              autocomplete="off"
+            />
+            <button id="toggle-secret-vis-btn" type="button" class="clear-btn env-rescan-btn" title="Show or hide Client Secret">Show</button>
           </div>
         </div>
       </div>
 
       <div class="modal-field">
-        <label class="section-label" for="google-client-id-input">Client ID</label>
+        <label class="section-label" for="google-refresh-token-input">Refresh Token (Optional — auto-filled on 1st connect to skip popup)</label>
         <div class="upload-row">
           <input
-            id="google-client-id-input"
+            id="google-refresh-token-input"
             class="text-input"
-            type="text"
-            placeholder="Paste any Client ID (e.g. xxxx.apps.googleusercontent.com)"
+            type="password"
+            placeholder="1//0g... (leave blank first time to mint via Client ID & Secret)"
             autocomplete="off"
           />
-          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify ID</button>
+          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify Keys</button>
         </div>
       </div>
 
-      <div id="google-auth-status" class="muted-note">Enter Client ID and click Connect with ID to verify &amp; check response</div>
+      <div id="google-auth-status" class="muted-note">Enter Client ID + Client Secret and click Connect to verify &amp; check Drive response</div>
       <div id="google-auth-error" class="limit-alert" hidden></div>
 
       <div class="modal-actions auth-actions auth-btn-pair">
         <button id="google-connect-btn" type="button" class="google-connect-btn">
-          <span>Connect with ID</span>
+          <span>Connect with Client ID &amp; Secret</span>
         </button>
         <button id="enter-local-mode-btn" type="button" class="secondary-btn auth-local-btn">
           Run Locally Only

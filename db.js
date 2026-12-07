@@ -29,6 +29,9 @@
 
   const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
   const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+  const OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+  const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+  const OAUTH_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
   const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
   const DEFAULT_SCOPES =
     'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
@@ -39,6 +42,9 @@
   let currentUser = null;
   let driveQuota = { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
   let activeClientId = '';
+  let activeClientSecret = '';
+  let activeRefreshToken = '';
+  let refreshInFlight = null;
   let appFolderName = 'NeuralPlatform_DB';
 
   const folderIds = {
@@ -113,6 +119,41 @@
     return activeClientId;
   }
 
+  function getConfiguredClientSecret() {
+    if (activeClientSecret) return activeClientSecret;
+    if (globalScope.GDRIVE_APP_CONFIG?.defaultClientSecret) {
+      return String(globalScope.GDRIVE_APP_CONFIG.defaultClientSecret).trim();
+    }
+    return '';
+  }
+
+  function setConfiguredClientSecret(clientSecret) {
+    activeClientSecret = String(clientSecret || '').trim();
+    return activeClientSecret;
+  }
+
+  function getConfiguredRefreshToken() {
+    if (activeRefreshToken) return activeRefreshToken;
+    if (globalScope.GDRIVE_APP_CONFIG?.defaultRefreshToken) {
+      return String(globalScope.GDRIVE_APP_CONFIG.defaultRefreshToken).trim();
+    }
+    return '';
+  }
+
+  function setConfiguredRefreshToken(refreshToken) {
+    activeRefreshToken = String(refreshToken || '').trim();
+    return activeRefreshToken;
+  }
+
+  function getRedirectUri() {
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+        return `${window.location.origin}/api/oauth/callback`;
+      }
+    } catch (_) {}
+    return 'http://localhost:8765/api/oauth/callback';
+  }
+
   /** Removes any legacy local system IndexedDB or localStorage state completely. */
   async function purgeLegacyLocalStorage() {
     try {
@@ -175,17 +216,125 @@
     return { Authorization: `Bearer ${accessToken}` };
   }
 
+  async function exchangeTokenWithCredentials(payload) {
+    const fetchFn = getFetchFn();
+    if (!fetchFn) throw new Error('Fetch API unavailable');
+
+    const { clientId, clientSecret, refreshToken, code, redirectUri } = payload;
+    let resData = null;
+
+    // 1. Prefer server.py OAuth proxy (/api/oauth/token) so Client Secret never hits cross-origin restrictions
+    let triedServer = false;
+    try {
+      const resp = await fetchFn('api/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId, clientSecret, refreshToken, code, redirectUri }),
+      });
+      if (resp.status !== 404 && resp.status !== 405 && resp.status !== 501) {
+        triedServer = true;
+        resData = await resp.json().catch(() => null);
+      }
+    } catch (_) {
+      triedServer = false;
+    }
+
+    // 2. Direct OAuth 2.0 token endpoint fallback when served from a static host without server.py
+    if (!triedServer) {
+      const form = new URLSearchParams({ client_id: clientId, client_secret: clientSecret });
+      if (refreshToken) {
+        form.set('grant_type', 'refresh_token');
+        form.set('refresh_token', refreshToken);
+      } else if (code && redirectUri) {
+        form.set('grant_type', 'authorization_code');
+        form.set('code', code);
+        form.set('redirect_uri', redirectUri);
+      }
+      const directResp = await fetchFn(OAUTH_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      resData = await directResp.json().catch(() => null);
+    }
+
+    if (!resData || resData.error || !resData.access_token) {
+      const errCode = String(resData?.error || '');
+      const errDesc = String(resData?.error_description || '');
+      if (errCode === 'invalid_client') {
+        throw new Error('Invalid Client ID or Client Secret (OAuth invalid_client). Verify both keys in Google Cloud Credentials.');
+      }
+      if (errCode === 'redirect_uri_mismatch') {
+        throw new Error(`Redirect URI mismatch — add ${redirectUri || getRedirectUri()} under Authorized redirect URIs in Google Cloud Credentials.`);
+      }
+      if (errCode === 'invalid_grant') {
+        throw new Error('Refresh token or authorization code is expired/invalid (invalid_grant). Clear Refresh Token to re-authorize.');
+      }
+      if (errCode === 'access_denied') {
+        throw new Error('Error 403 (access_denied): App is in Testing mode — add your email under Audience → Test users.');
+      }
+      throw new Error(errDesc || errCode || 'OAuth token exchange failed with Client ID & Secret.');
+    }
+
+    return resData;
+  }
+
+  async function refreshAccessToken() {
+    if (refreshInFlight) return refreshInFlight;
+    const clientId = getConfiguredClientId();
+    const clientSecret = getConfiguredClientSecret();
+    const refreshToken = getConfiguredRefreshToken();
+    if (!clientId || !clientSecret || !refreshToken) return false;
+
+    refreshInFlight = (async () => {
+      try {
+        const tokenRes = await exchangeTokenWithCredentials({
+          clientId,
+          clientSecret,
+          refreshToken,
+        });
+        accessToken = tokenRes.access_token;
+        tokenExpiresAt = Date.now() + (Number(tokenRes.expires_in) || 3500) * 1000;
+        if (tokenRes.refresh_token) setConfiguredRefreshToken(tokenRes.refresh_token);
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+    return refreshInFlight;
+  }
+
+  async function ensureFreshAccessToken() {
+    if (!accessToken) return;
+    if (tokenExpiresAt > 0 && Date.now() > tokenExpiresAt - 90000 && getConfiguredRefreshToken()) {
+      await refreshAccessToken();
+    }
+  }
+
   async function driveJsonFetch(url, options = {}) {
     const fetchFn = getFetchFn();
     if (!fetchFn) throw new Error('Fetch API unavailable');
+    await ensureFreshAccessToken();
     const headers = {
       ...validateAuthHeader(),
       ...(options.headers || {}),
     };
-    const res = await fetchFn(url, { ...options, headers });
+    let res = await fetchFn(url, { ...options, headers });
+    if (res.status === 401 && !options._retriedRefresh) {
+      const refreshed = await refreshAccessToken();
+      if (refreshed) {
+        res = await fetchFn(url, {
+          ...options,
+          _retriedRefresh: true,
+          headers: { ...validateAuthHeader(), ...(options.headers || {}) },
+        });
+      }
+    }
     if (res.status === 401) {
       resetMemoryState();
-      throw new Error('Google Drive session expired. Please reconnect with Google.');
+      throw new Error('Google Drive session expired. Reconnect with Client ID & Client Secret.');
     }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
@@ -307,6 +456,7 @@
 
   async function upsertJsonFile(folderKey, filename, payloadObj, options = {}) {
     await ensureFolderTree();
+    await ensureFreshAccessToken();
     const parentId = folderIds[folderKey];
     const indexMap = fileIndex[folderKey];
     const existingId = indexMap.get(filename);
@@ -407,61 +557,150 @@
     return true;
   }
 
+  async function requestOAuthCodeViaPopup(clientId, scopes, redirectUri, promptMode = 'consent') {
+    if (typeof window === 'undefined' || typeof window.open !== 'function') {
+      throw new Error('Browser popup unavailable — provide Refresh Token alongside Client ID and Client Secret.');
+    }
+    const stateNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const authParams = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: scopes,
+      access_type: 'offline',
+      prompt: promptMode,
+      include_granted_scopes: 'true',
+      state: stateNonce,
+    });
+    const authUrl = `${OAUTH_AUTH_URL}?${authParams.toString()}`;
+    const width = 520;
+    const height = 650;
+    const left = Math.max(0, Math.round((window.screen?.width || 1280) / 2 - width / 2));
+    const top = Math.max(0, Math.round((window.screen?.height || 800) / 2 - height / 2));
+    const popup = window.open(
+      authUrl,
+      'nn_oauth_secret_popup',
+      `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
+    );
+    if (!popup) {
+      throw new Error('Authorization popup was blocked by browser. Allow popups or paste a Refresh Token directly.');
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener('message', onMsg);
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+      };
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          if (!popup.closed) popup.close();
+        } catch (_) {}
+        reject(err);
+      };
+      const onMsg = (ev) => {
+        if (ev.origin !== window.location.origin) return;
+        const d = ev.data;
+        if (!d || d.type !== 'nn_oauth_callback' || d.state !== stateNonce) return;
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          if (!popup.closed) popup.close();
+        } catch (_) {}
+        if (d.error) {
+          if (d.error === 'access_denied') {
+            reject(new Error('Error 403 (access_denied): Add your email under Google Cloud Audience → Test users.'));
+          } else {
+            reject(new Error(d.error_description || d.error || 'OAuth authorization failed'));
+          }
+          return;
+        }
+        if (!d.code) {
+          reject(new Error('No authorization code returned by Google OAuth.'));
+          return;
+        }
+        resolve(d.code);
+      };
+      const pollTimer = setInterval(() => {
+        try {
+          if (popup.closed) {
+            finishErr(new Error('OAuth authorization window was closed before completing connection.'));
+          }
+        } catch (_) {}
+      }, 450);
+      const timeoutTimer = setTimeout(() => {
+        finishErr(new Error('OAuth authorization timed out after 3 minutes.'));
+      }, 180000);
+      window.addEventListener('message', onMsg);
+    });
+  }
+
   /**
-   * Triggers Google Identity Services OAuth popup ("Connect with Google") without password entry,
-   * then identifies the user email/profile and initializes NeuralPlatform_DB inside Google Drive.
+   * Connects to Google Drive & Userinfo using OAuth 2.0 Client ID + Client Secret
+   * (either directly with a Refresh Token, Authorization Code, or 1-click consent exchange).
    */
-  async function connectWithGoogle(options = {}) {
-    const clientId = setConfiguredClientId(options.clientId || getConfiguredClientId());
-    if (!clientId && !customTransport) {
-      throw new Error('Google OAuth Client ID is required. Enter your *.apps.googleusercontent.com Client ID in Setup.');
+  async function connectWithCredentials(options = {}) {
+    const clientId = setConfiguredClientId(options.clientId ?? getConfiguredClientId());
+    const clientSecret = setConfiguredClientSecret(options.clientSecret ?? getConfiguredClientSecret());
+    const providedRefresh = options.refreshToken !== undefined
+      ? setConfiguredRefreshToken(options.refreshToken)
+      : getConfiguredRefreshToken();
+    const authCode = String(options.code || '').trim();
+    const redirectUri = String(options.redirectUri || getRedirectUri()).trim();
+    const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
+
+    if (!customTransport) {
+      if (!clientId) {
+        throw new Error('Client ID is required. Enter your *.apps.googleusercontent.com Client ID.');
+      }
+      if (!clientSecret) {
+        throw new Error('Client Secret is required. Enter your Google OAuth Client Secret (GOCSPX-...).');
+      }
     }
 
     let tokenRes = null;
     if (customTransport && typeof customTransport.requestToken === 'function') {
-      tokenRes = await customTransport.requestToken({ clientId, scope: DEFAULT_SCOPES });
+      tokenRes = await customTransport.requestToken({
+        clientId,
+        clientSecret,
+        refreshToken: providedRefresh,
+        code: authCode,
+        redirectUri,
+        scope: scopes,
+      });
+    } else if (providedRefresh) {
+      tokenRes = await exchangeTokenWithCredentials({
+        clientId,
+        clientSecret,
+        refreshToken: providedRefresh,
+      });
+    } else if (authCode) {
+      tokenRes = await exchangeTokenWithCredentials({
+        clientId,
+        clientSecret,
+        code: authCode,
+        redirectUri,
+      });
     } else {
-      if (!globalScope.google?.accounts?.oauth2?.initTokenClient) {
-        throw new Error(
-          'Google Identity Services script failed to load (offline or blocked). Check internet access and reload.'
-        );
-      }
-      const scopes = globalScope.GDRIVE_APP_CONFIG?.scopes || DEFAULT_SCOPES;
-      tokenRes = await new Promise((resolve, reject) => {
-        try {
-          const client = globalScope.google.accounts.oauth2.initTokenClient({
-            client_id: clientId,
-            scope: scopes,
-            prompt: options.prompt ?? 'select_account',
-            callback: (resp) => {
-              if (!resp || resp.error) {
-                const errCode = String(resp?.error || '');
-                if (errCode === 'access_denied') {
-                  reject(
-                    new Error(
-                      'Error 403 (access_denied): Your Google Cloud OAuth app is in "Testing" mode. Add your Gmail under Audience → Test users (https://console.cloud.google.com/auth/audience) or click Publish App.'
-                    )
-                  );
-                  return;
-                }
-                reject(new Error(resp?.error_description || errCode || 'Google authentication cancelled'));
-                return;
-              }
-              resolve(resp);
-            },
-            error_callback: (err) => {
-              reject(new Error(err?.message || 'Google authentication popup error or blocked'));
-            },
-          });
-          client.requestAccessToken({ prompt: options.prompt ?? 'select_account' });
-        } catch (err) {
-          reject(err);
-        }
+      const code = await requestOAuthCodeViaPopup(clientId, scopes, redirectUri, options.prompt ?? 'consent');
+      tokenRes = await exchangeTokenWithCredentials({
+        clientId,
+        clientSecret,
+        code,
+        redirectUri,
       });
     }
 
     accessToken = tokenRes.access_token;
     tokenExpiresAt = Date.now() + (Number(tokenRes.expires_in) || 3500) * 1000;
+    if (tokenRes.refresh_token) {
+      setConfiguredRefreshToken(tokenRes.refresh_token);
+    }
 
     // Fetch user identity & Google Drive storage quota
     const [profile, about] = await Promise.all([
@@ -499,7 +738,13 @@
       quota: getDriveQuota(),
       ping,
       folderId: folderIds.root,
+      hasRefreshToken: Boolean(getConfiguredRefreshToken()),
+      refreshToken: getConfiguredRefreshToken(),
     };
+  }
+
+  function connectWithGoogle(options = {}) {
+    return connectWithCredentials(options);
   }
 
   /**
@@ -578,9 +823,12 @@
   async function signOut() {
     const tok = accessToken;
     resetMemoryState();
+    activeClientSecret = '';
+    activeRefreshToken = '';
     try {
-      if (tok && globalScope.google?.accounts?.oauth2?.revoke) {
-        await new Promise((resolve) => globalScope.google.accounts.oauth2.revoke(tok, resolve));
+      const fetchFn = getFetchFn();
+      if (tok && fetchFn && !customTransport) {
+        await fetchFn(`${OAUTH_REVOKE_URL}?token=${encodeURIComponent(tok)}`, { method: 'POST' }).catch(() => {});
       }
     } catch (_) {}
     await purgeLegacyLocalStorage();
@@ -753,6 +1001,12 @@
     purgeLegacyLocalStorage,
     getConfiguredClientId,
     setConfiguredClientId,
+    getConfiguredClientSecret,
+    setConfiguredClientSecret,
+    getConfiguredRefreshToken,
+    setConfiguredRefreshToken,
+    getRedirectUri,
+    connectWithCredentials,
     connectWithGoogle,
     pingDriveConnection,
     getPingStatus,

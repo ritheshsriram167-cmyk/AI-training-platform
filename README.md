@@ -11,8 +11,8 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
 - **Cloud / Kaggle Hardware Environment Scanner**:
   - Scans CPU cores, GPU / CUDA VRAM (via `nvidia-smi` / `torch.cuda` / WebGPU & WebGL fallback), and disk/Drive storage.
   - Strictly partitions CPU lanes into **2 Dedicated Animation Cores** (`OffscreenCanvas` 60fps HiDPI), **Offload & Drive Sync Cores**, and **Remaining Training Workers**.
-- **Personal Cloud Storage via Client ID (Zero Custom Backend)**:
-  - Enter your Client ID cleanly via **Connect with ID** (`Verify ID` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**).
+- **Personal Cloud Storage via Client ID & Client Secret (OAuth 2.0 Key Exchange)**:
+  - Enter your Google Cloud **Client ID** and **Client Secret** (plus optional **Refresh Token**) to connect directly without relying on the Google GIS login popup (`Verify Keys` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**).
   - Runs everything cleanly **locally** for maximum training speed and flushes batched updates, checkpoints, and status logs into `NeuralPlatform_DB/` **every 10 minutes**.
 
 ---
@@ -241,15 +241,15 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 
 ---
 
-## Google Cloud OAuth Setup (Free $0 · Required Once for Google Drive Storage)
+## Google Cloud OAuth Setup (Free $0 · Client ID & Client Secret)
 
-1. Open [Google Auth Platform / Consent](https://console.cloud.google.com/apis/consent) → select **External** → fill App Name & Email → add your Gmail under **Test users** *(complete this BEFORE creating the Client ID so creation succeeds!)*.
+1. Open [Google Auth Platform / Consent](https://console.cloud.google.com/apis/consent) → select **External** → fill App Name & Email → add your Gmail under **Test users** *(complete this BEFORE creating credentials)*.
 2. Enable **Google Drive API**: [drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com).
 3. Go to **Credentials → Create Credentials → OAuth client ID** → **Web application**: [apis/credentials](https://console.cloud.google.com/apis/credentials).
-4. Add your browser URLs to **Authorized JavaScript origins** (leave **Authorized redirect URIs** EMPTY!):
-   - `http://localhost:8765` *(exact, NO trailing slash `/`)*
-   - Plus your fixed Cloudflare / GitHub Pages HTTPS origin once deployed.
-5. Paste the `*.apps.googleusercontent.com` **Client ID** into the login box and click **Connect with ID** (or **Run Locally Only**).
+4. Add your callback URL to **Authorized redirect URIs**:
+   - `http://localhost:8765/api/oauth/callback`
+   - Or `<YOUR_HTTPS_ORIGIN>/api/oauth/callback` for Cloudflare / Kaggle / GitHub Pages.
+5. Copy both your **Client ID** and **Client Secret** (`GOCSPX-...`), paste them into **Connect Google Workspace (Client ID & Secret)**, and click **Connect with Client ID & Secret** (or **Run Locally Only**). After your 1st authorization, the **Refresh Token** auto-fills for zero-popup reconnects.
 
 ---
 
@@ -259,4 +259,4 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 python server.py --port 8765
 ```
 
-Open `http://localhost:8765`, enter your Client ID and click **Connect with ID** (or **Run Locally Only**), and start training.
+Open `http://localhost:8765`, enter your **Client ID** and **Client Secret** (or click **Run Locally Only**), and start training.
