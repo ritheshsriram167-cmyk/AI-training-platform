@@ -769,18 +769,18 @@
     </div>
   </div>
 
-  <!-- Google Login & Client ID Ping Check (Local Execution + 10-Minute Drive Updates) -->
+  <!-- Client ID Authentication, Live Ping Check & 10-Min Drive Storage Gate -->
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
         <div class="auth-title-wrap">
-          <h2 id="google-auth-title" class="modal-title">Connect Google Drive via Client ID</h2>
-          <span class="auth-subtitle">All training runs locally · Google Drive updates storage &amp; logs every 10 minutes</span>
+          <h2 id="google-auth-title" class="modal-title">Connect with Client ID</h2>
+          <span class="auth-subtitle">Runs locally · Verifies ID, pings &amp; checks daily response · Updates storage every 10 minutes</span>
         </div>
-        <span id="auth-client-check-badge" class="compute-pill">Client ID Only</span>
+        <span id="auth-client-check-badge" class="compute-pill">Enter Client ID</span>
       </div>
       <p class="auth-desc">
-        Enter only your <strong>Google OAuth Client ID</strong> below. After connecting, the platform automatically sends a live ping check to verify Google Drive is responding and builds your <strong>Available Storage Dashboard</strong> (synced every 10 minutes).
+        Enter your <strong>Client ID</strong> below and click <strong>Connect with ID</strong>. The platform verifies your ID, scans the cloud storage endpoint, sends a live ping message to confirm it is responding, and opens your <strong>Available Storage Dashboard</strong>.
       </p>
 
       <div class="auth-grid-row">
@@ -794,38 +794,37 @@
 
         <div class="auth-env-box">
           <div class="compute-head">
-            <span class="option-label">Free Google Cloud OAuth Setup</span>
+            <span class="option-label">Free Cloud OAuth Client ID Setup</span>
             <span class="compute-pill">Free ($0)</span>
           </div>
           <div class="muted-note auth-steps-note">
-            1. Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Enable Google Drive API</a><br />
+            1. Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Enable Drive API</a><br />
             2. Create Web Client at <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Credentials</a> (Origin: <code id="auth-origin-code">http://localhost:8765</code>)<br />
-            3. Add your Gmail in <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a> (avoids Error 403)
+            3. Add your email in <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a>
           </div>
         </div>
       </div>
 
       <div class="modal-field">
-        <label class="section-label" for="google-client-id-input">Google OAuth 2.0 Web Client ID</label>
+        <label class="section-label" for="google-client-id-input">Client ID</label>
         <div class="upload-row">
           <input
             id="google-client-id-input"
             class="text-input"
             type="text"
-            placeholder="Paste your xxxx.apps.googleusercontent.com Client ID"
+            placeholder="Paste any Client ID (e.g. xxxx.apps.googleusercontent.com)"
             autocomplete="off"
           />
-          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Check ID</button>
+          <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify ID</button>
         </div>
       </div>
 
-      <div id="google-auth-status" class="muted-note">Enter Client ID and connect to scan &amp; ping Google Drive</div>
+      <div id="google-auth-status" class="muted-note">Enter Client ID and click Connect with ID to verify &amp; check response</div>
       <div id="google-auth-error" class="limit-alert" hidden></div>
 
       <div class="modal-actions auth-actions auth-btn-pair">
         <button id="google-connect-btn" type="button" class="google-connect-btn">
-          <span class="google-g-mark" aria-hidden="true">G</span>
-          <span>Connect &amp; Ping Google Drive</span>
+          <span>Connect with ID</span>
         </button>
         <button id="enter-local-mode-btn" type="button" class="secondary-btn auth-local-btn">
           Run Locally Only

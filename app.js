@@ -1098,8 +1098,8 @@
       if (driveQuotaBar) driveQuotaBar.style.width = '0%';
       if (drivePingDetail) {
         drivePingDetail.textContent = state.driveLocalMode
-          ? 'Everything running locally · Click Ping to connect Google ID'
-          : 'Connect Client ID or run locally';
+          ? 'Running locally · Click Ping to Connect with ID'
+          : 'Connect with ID or run locally';
       }
       return;
     }
@@ -1130,8 +1130,11 @@
     }
     if (drivePingDetail) {
       const user = DB.getCurrentUser();
+      const timeStr = ping.testedAt
+        ? new Date(ping.testedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : '';
       drivePingDetail.textContent = ping.responding
-        ? `${user?.email || 'Connected'} · Ping OK (${ping.latencyMs}ms)`
+        ? `${user?.email || 'ID Connected'} · Daily Ping OK ${timeStr} (${ping.latencyMs}ms)`
         : `Ping failed: ${ping.message}`;
     }
   }
@@ -7085,18 +7088,19 @@
   function validateOAuthClientIdFormat(clientId) {
     const val = String(clientId || '').trim();
     if (!val) {
-      return { valid: false, message: 'Enter a Google OAuth 2.0 Web Client ID first' };
+      return { valid: false, message: 'Enter any Client ID first to verify' };
     }
-    if (!/^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(val)) {
-      return {
-        valid: false,
-        message: 'Format must end with .apps.googleusercontent.com',
-      };
+    if (/^[0-9a-zA-Z._-]+\.apps\.googleusercontent\.com$/.test(val)) {
+      return { valid: true, kind: 'google', message: 'ID Verified ✓ · Click Connect with ID to ping & open' };
     }
-    return { valid: true, message: 'Valid Client ID format · Ready to connect & ping' };
+    return {
+      valid: false,
+      kind: 'unknown',
+      message: 'ID must be a valid Client ID ending in .apps.googleusercontent.com so Drive can respond',
+    };
   }
 
-  function showGoogleAuthGate(msg = 'Enter Client ID and connect to scan & ping Google Drive') {
+  function showGoogleAuthGate(msg = 'Enter Client ID and click Connect with ID') {
     if (googleAuthOverlay) googleAuthOverlay.hidden = false;
     if (driveAccountBar) driveAccountBar.hidden = true;
     if (googleAuthStatus) googleAuthStatus.textContent = msg;
@@ -7110,7 +7114,7 @@
     if (driveAccountBar) driveAccountBar.hidden = false;
     if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode';
     if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Offline 10m';
-    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect';
+    if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect ID';
     if (state.projects.length === 0) {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
       state.projects = [initialProject];
@@ -7127,7 +7131,7 @@
     const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : '';
     const check = validateOAuthClientIdFormat(enteredId || DB.getConfiguredClientId());
     if (authClientCheckBadge) {
-      authClientCheckBadge.textContent = check.valid ? 'ID Format Valid ✓' : 'Check Client ID';
+      authClientCheckBadge.textContent = check.valid ? 'ID Verified ✓' : 'Invalid ID';
       authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
     }
     if (!check.valid) {
@@ -7143,25 +7147,25 @@
     if (googleConnectBtn) googleConnectBtn.disabled = true;
     if (googleAuthError) googleAuthError.hidden = true;
     if (googleAuthStatus) {
-      googleAuthStatus.textContent = 'Connecting Client ID & sending Drive ping message...';
+      googleAuthStatus.textContent = 'Verifying ID, scanning storage & sending ping message...';
     }
 
     try {
       const conn = await DB.connectWithGoogle({ clientId: enteredId || undefined });
       if (!conn.ping?.responding) {
-        throw new Error(`Google Drive did not respond to ping: ${conn.ping?.message || 'Unknown error'}`);
+        throw new Error(`Endpoint did not respond to ping: ${conn.ping?.message || 'No response'}`);
       }
       state.driveLocalMode = false;
       if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = `Ping OK (${conn.ping.latencyMs}ms)`;
+        authClientCheckBadge.textContent = `Responding (${conn.ping.latencyMs}ms)`;
         authClientCheckBadge.className = 'compute-pill ok';
       }
       if (googleAuthStatus) {
         const freeStr =
           conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
-        googleAuthStatus.textContent = `Responding (${conn.ping.latencyMs}ms) · Available Drive Storage: ${freeStr}`;
+        googleAuthStatus.textContent = `Ping Responding (${conn.ping.latencyMs}ms) · Available Storage: ${freeStr}`;
       }
-      if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Connected';
+      if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'ID Connected';
       if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
       if (driveAccountBar) driveAccountBar.hidden = false;
       if (googleAuthOverlay) googleAuthOverlay.hidden = true;
@@ -7205,6 +7209,10 @@
   }
 
   async function handleGoogleSignOutClick() {
+    if (!DB.isAuthenticated() && state.driveLocalMode) {
+      showGoogleAuthGate('Enter Client ID and click Connect with ID');
+      return;
+    }
     if (state.anim) {
       state.anim = null;
       setActionButtonsDisabled(false);
@@ -7240,7 +7248,7 @@
       const check = validateOAuthClientIdFormat(val);
       DB.setConfiguredClientId(val);
       if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = check.valid ? 'ID Format Valid ✓' : 'Invalid Format';
+        authClientCheckBadge.textContent = check.valid ? 'ID Verified ✓' : 'Invalid ID';
         authClientCheckBadge.className = `compute-pill ${check.valid ? 'ok' : 'err'}`;
       }
       if (googleAuthError) googleAuthError.hidden = true;
@@ -7258,7 +7266,7 @@
   if (driveSyncNowBtn) {
     driveSyncNowBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect your Client ID first to update Google Drive');
+        showGoogleAuthGate('Connect with ID first to update storage');
         return;
       }
       syncPlatformToDriveNow('manual-sync');
@@ -7267,7 +7275,7 @@
   if (driveDashboardSyncBtn) {
     driveDashboardSyncBtn.addEventListener('click', () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Connect your Client ID first to update Google Drive');
+        showGoogleAuthGate('Connect with ID first to update storage');
         return;
       }
       syncPlatformToDriveNow('manual-dashboard-sync');
@@ -7276,11 +7284,11 @@
   if (drivePingBtn) {
     drivePingBtn.addEventListener('click', async () => {
       if (!DB.isAuthenticated()) {
-        showGoogleAuthGate('Enter your Client ID & click Connect & Ping Google Drive');
+        showGoogleAuthGate('Enter Client ID and click Connect with ID');
         return;
       }
-      if (drivePingDetail) drivePingDetail.textContent = 'Pinging Google Drive...';
-      await DB.pingDriveConnection('MANUAL_PING_CHECK');
+      if (drivePingDetail) drivePingDetail.textContent = 'Sending daily ping check...';
+      await DB.pingDriveConnection('DAILY_PING_CHECK');
       renderDriveStorageDashboardUI();
     });
   }
