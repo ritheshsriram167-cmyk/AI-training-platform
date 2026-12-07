@@ -410,7 +410,7 @@
   // =========================================================================
   function createComputePool(initialAllocation) {
     let alloc = initialAllocation;
-    let workerCount = alloc.trainingCores;
+    let workerCount = Math.max(1, alloc.trainingCores || 1);
     let workers = [];
     let workerAvailable = false;
     let nextMsgId = 1;
@@ -509,21 +509,12 @@
     function resizeAllocation(newAllocation) {
       alloc = newAllocation;
       const desired = Math.max(1, newAllocation.trainingCores || 1);
-      if (desired === workers.length) return;
       if (typeof Worker === 'undefined') return;
       try {
         while (workers.length < desired) {
           workers.push(createOneWorker(workers.length));
         }
-        while (workers.length > desired && pending.size === 0) {
-          const removed = workers.pop();
-          if (removed) {
-            try {
-              removed.terminate();
-            } catch (_) {}
-          }
-        }
-        workerCount = workers.length;
+        workerCount = desired;
         workerAvailable = workers.length > 0;
         notifyLaneActivity();
       } catch (_) {}
@@ -821,10 +812,11 @@
           notifyLaneActivity();
         }
       }
+      const poolLimit = Math.max(1, Math.min(workers.length, workerCount || workers.length));
       const wIdx =
         workerIdxOverride !== null
-          ? workerIdxOverride % workers.length
-          : rrIndex++ % workers.length;
+          ? workerIdxOverride % poolLimit
+          : rrIndex++ % poolLimit;
       const worker = workers[wIdx];
       const id = nextMsgId++;
 
@@ -852,7 +844,8 @@
 
     function runShards(task, items, buildPayloadFn) {
       if (!items || items.length === 0) return Promise.resolve([]);
-      const numWorkers = workerAvailable ? Math.min(workers.length, items.length) : 1;
+      const poolLimit = Math.max(1, Math.min(workers.length, workerCount || workers.length));
+      const numWorkers = workerAvailable ? Math.min(poolLimit, items.length) : 1;
       const chunkSize = Math.ceil(items.length / numWorkers);
       const promises = [];
 
@@ -874,7 +867,7 @@
         return workerAvailable;
       },
       get activeWorkerCount() {
-        return workerAvailable ? workers.length : 1;
+        return workerAvailable ? Math.max(1, Math.min(workers.length, workerCount || workers.length)) : 1;
       },
       get busyMetrics() {
         return getBusyMetrics();
