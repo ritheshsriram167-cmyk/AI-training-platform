@@ -33,8 +33,7 @@
   const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
   const OAUTH_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
   const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
-  const DEFAULT_SCOPES =
-    'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+  const DEFAULT_SCOPES = 'https://www.googleapis.com/auth/drive.file';
 
   let customTransport = null; // Optional fetch/OAuth mock override for tests
   let accessToken = '';
@@ -728,15 +727,7 @@
     return null;
   }
 
-  async function requestGisAccessToken(clientId, scopes) {
-    const oauth2 = globalScope.google?.accounts?.oauth2?.initTokenClient
-      ? globalScope.google.accounts.oauth2
-      : await waitForGisOAuthReady(2200);
-    if (!oauth2) {
-      const err = new Error('Google Identity Services script unavailable (offline or blocked).');
-      err.gisUnavailable = true;
-      throw err;
-    }
+  function startGisTokenRequest(oauth2, clientId, scopes) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const timerId = setTimeout(() => {
@@ -756,10 +747,11 @@
         reject(err);
       };
       try {
+        // Official Google Drive JS Quickstart pattern: initTokenClient + synchronous requestAccessToken
         const client = oauth2.initTokenClient({
           client_id: clientId,
           scope: scopes,
-          callback: async (resp) => {
+          callback: (resp) => {
             if (settled) return;
             settled = true;
             if (!resp || resp.error) {
@@ -816,6 +808,23 @@
           doneReject(err);
         }
       }
+    });
+  }
+
+  function requestGisAccessToken(clientId, scopes) {
+    const immediateOauth2 = globalScope.google?.accounts?.oauth2?.initTokenClient
+      ? globalScope.google.accounts.oauth2
+      : null;
+    if (immediateOauth2) {
+      return startGisTokenRequest(immediateOauth2, clientId, scopes);
+    }
+    return waitForGisOAuthReady(2200).then((oauth2) => {
+      if (!oauth2) {
+        const err = new Error('Google Identity Services script unavailable (offline or blocked).');
+        err.gisUnavailable = true;
+        throw err;
+      }
+      return startGisTokenRequest(oauth2, clientId, scopes);
     });
   }
 

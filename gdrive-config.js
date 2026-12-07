@@ -15,8 +15,6 @@
     autoSyncIntervalMs: 10 * 60 * 1000, // 10 minutes
     scopes: [
       'https://www.googleapis.com/auth/drive.file',
-      'https://www.googleapis.com/auth/userinfo.email',
-      'https://www.googleapis.com/auth/userinfo.profile',
     ].join(' '),
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

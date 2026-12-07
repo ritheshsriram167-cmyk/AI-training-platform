@@ -7720,10 +7720,12 @@
 
     const myRun = ++activeAuthRunToken;
     setAuthButtonsBusy(true);
+    let preparedFallbackUrl = '';
     const unlockTimer = setTimeout(() => {
       if (myRun === activeAuthRunToken) {
         setAuthButtonsBusy(false);
-        if (googleAuthLiveBox && !googleAuthLiveBox.hidden && googleAuthStatus) {
+        wireFallbackRedirectControls(preparedFallbackUrl, creds.clientId);
+        if (googleAuthStatus) {
           googleAuthStatus.textContent = 'Finish in the Google popup, or use Open Here (Same Tab) / Open Google Tab below.';
         }
       }
@@ -7732,14 +7734,13 @@
       googleAuthStatus.textContent = 'Opening Google authorization... Approve Drive access, then return here.';
     }
 
-    let preparedFallbackUrl = '';
     try {
       const conn = await DB.connectWithCredentials({
         clientId: creds.clientId,
         onFallbackUrl: (url) => {
           preparedFallbackUrl = url;
-          if (myRun === activeAuthRunToken) {
-            wireFallbackRedirectControls(url, creds.clientId);
+          if (myRun === activeAuthRunToken && webAuthFallbackLink && url) {
+            webAuthFallbackLink.href = url;
           }
         },
         onAuthUrl: (url, _st, popupBlocked) => {
