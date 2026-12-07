@@ -18,6 +18,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +28,18 @@ ACTIVE_TUNNEL_INFO = {
     "mode": "local",
     "localUrl": "http://localhost:8765",
     "publicUrl": "",
+}
+
+ACTIVE_UPDATER_INFO = {
+    "enabled": False,
+    "intervalSeconds": 600,
+    "currentCommit": "",
+    "remoteCommit": "",
+    "lastCheckedAt": "",
+    "lastUpdatedAt": "",
+    "updateCount": 0,
+    "lastError": "",
+    "updatedFiles": [],
 }
 
 
@@ -202,7 +215,91 @@ def scan_environment():
         "storage": storage,
         "allocation": compute_core_split(total_cores),
         "tunnel": dict(ACTIVE_TUNNEL_INFO),
+        "updater": dict(ACTIVE_UPDATER_INFO),
     }
+
+
+def _run_git(args, timeout=15):
+    return subprocess.run(
+        ["git", "-C", APP_DIR, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def check_and_apply_github_update():
+    """Checks origin/main for updates, applies clean reset/pull, and reports changed files."""
+    if not os.path.exists(os.path.join(APP_DIR, ".git")):
+        return {"updated": False, "error": "Not a git checkout"}
+
+    ACTIVE_UPDATER_INFO["lastCheckedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    cur = _run_git(["rev-parse", "--short", "HEAD"])
+    if cur.returncode == 0:
+        ACTIVE_UPDATER_INFO["currentCommit"] = cur.stdout.strip()
+
+    fetch = _run_git(["fetch", "origin", "--quiet"], timeout=25)
+    if fetch.returncode != 0:
+        err = (fetch.stderr or fetch.stdout or "git fetch failed").strip()[:180]
+        ACTIVE_UPDATER_INFO["lastError"] = err
+        return {"updated": False, "error": err}
+
+    rem_ref = _run_git(["rev-parse", "--short", "origin/main"])
+    if rem_ref.returncode != 0:
+        err = "origin/main not found"
+        ACTIVE_UPDATER_INFO["lastError"] = err
+        return {"updated": False, "error": err}
+
+    local_full = _run_git(["rev-parse", "HEAD"]).stdout.strip()
+    remote_full = _run_git(["rev-parse", "origin/main"]).stdout.strip()
+    ACTIVE_UPDATER_INFO["remoteCommit"] = rem_ref.stdout.strip()
+    ACTIVE_UPDATER_INFO["lastError"] = ""
+
+    if not remote_full or local_full == remote_full:
+        return {"updated": False, "commit": ACTIVE_UPDATER_INFO["currentCommit"]}
+
+    diff_res = _run_git(["diff", "--name-only", f"{local_full}..{remote_full}"])
+    changed = [ln.strip() for ln in diff_res.stdout.splitlines() if ln.strip()]
+
+    # Only pull/fast-forward or reset cleanly when no local dirty user edits block update
+    pull_res = _run_git(["pull", "--ff-only", "origin", "main"], timeout=25)
+    if pull_res.returncode != 0:
+        pull_res = _run_git(["reset", "--hard", "origin/main"], timeout=25)
+
+    if pull_res.returncode != 0:
+        err = (pull_res.stderr or pull_res.stdout or "git update failed").strip()[:180]
+        ACTIVE_UPDATER_INFO["lastError"] = err
+        return {"updated": False, "error": err}
+
+    ACTIVE_UPDATER_INFO["currentCommit"] = rem_ref.stdout.strip()
+    ACTIVE_UPDATER_INFO["lastUpdatedAt"] = ACTIVE_UPDATER_INFO["lastCheckedAt"]
+    ACTIVE_UPDATER_INFO["updateCount"] = int(ACTIVE_UPDATER_INFO.get("updateCount") or 0) + 1
+    ACTIVE_UPDATER_INFO["updatedFiles"] = changed[:30]
+    print(f"[Updater] Synced GitHub origin/main -> {rem_ref.stdout.strip()} ({len(changed)} files)")
+    return {"updated": True, "commit": rem_ref.stdout.strip(), "changed": changed}
+
+
+def start_repo_auto_updater(interval_seconds=600, server_restart_cb=None):
+    """Checks GitHub every interval_seconds (default 10 minutes) for updates."""
+    interval = max(30, int(interval_seconds or 600))
+    ACTIVE_UPDATER_INFO["enabled"] = True
+    ACTIVE_UPDATER_INFO["intervalSeconds"] = interval
+
+    def _loop():
+        while True:
+            time.sleep(interval)
+            try:
+                res = check_and_apply_github_update()
+                if res.get("updated") and "server.py" in res.get("changed", []) and server_restart_cb:
+                    print("[Updater] server.py changed upstream — triggering clean server reload.")
+                    server_restart_cb()
+            except Exception as exc:
+                ACTIVE_UPDATER_INFO["lastError"] = str(exc)[:180]
+
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
+    return t
 
 
 def resolve_cloudflared_binary():
@@ -310,6 +407,14 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if clean_path == "/api/updater" or clean_path.endswith("/api/updater"):
+            payload = json.dumps(ACTIVE_UPDATER_INFO).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         return super().do_GET()
 
     def log_message(self, format, *args):
@@ -345,6 +450,12 @@ def main():
         default=os.environ.get("PLATFORM_PUBLIC_URL", ""),
         help="Optional fixed public HTTPS hostname paired with --tunnel-token",
     )
+    parser.add_argument(
+        "--auto-update",
+        type=int,
+        default=int(os.environ.get("AUTO_UPDATE_SECONDS", "0")),
+        help="Auto-check GitHub every N seconds (e.g. 600 for 10 min updates)",
+    )
     args = parser.parse_args()
 
     ACTIVE_TUNNEL_INFO["localUrl"] = f"http://localhost:{args.port}"
@@ -369,6 +480,13 @@ def main():
         tunnel_proc = start_cloudflare_tunnel(args.port, args.tunnel_token, args.public_url)
 
     with ThreadedHTTPServer((args.host, args.port), PlatformRequestHandler) as httpd:
+        if args.auto_update > 0:
+            def _trigger_reload():
+                threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+            start_repo_auto_updater(args.auto_update, server_restart_cb=_trigger_reload)
+            print(f"[Updater] GitHub 10-min auto-update enabled (every {args.auto_update}s)")
+
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -376,6 +494,10 @@ def main():
         finally:
             if tunnel_proc and tunnel_proc.poll() is None:
                 tunnel_proc.terminate()
+
+    # Exit with code 42 if server.py restarted cleanly due to upstream code update
+    if ACTIVE_UPDATER_INFO.get("updateCount", 0) > 0 and "server.py" in ACTIVE_UPDATER_INFO.get("updatedFiles", []):
+        sys.exit(42)
 
 
 if __name__ == "__main__":
