@@ -103,8 +103,14 @@ self.onmessage = function (e) {
     cbCanvas = msg.cbCanvas || null;
     nnCtx = nnCanvas ? nnCanvas.getContext('2d', { alpha: false }) : null;
     cbCtx = cbCanvas ? cbCanvas.getContext('2d', { alpha: false }) : null;
-    if (nnCtx) nnCtx.imageSmoothingEnabled = true;
-    if (cbCtx) cbCtx.imageSmoothingEnabled = true;
+    if (nnCtx) {
+      nnCtx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in nnCtx) nnCtx.imageSmoothingQuality = 'high';
+    }
+    if (cbCtx) {
+      cbCtx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in cbCtx) cbCtx.imageSmoothingQuality = 'high';
+    }
     self.postMessage({ type: 'ready' });
     return;
   }

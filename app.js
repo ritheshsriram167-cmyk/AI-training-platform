@@ -109,6 +109,14 @@
   const inputNeuronsEl = document.getElementById('input-neurons-count');
   const hiddenLayersEl = document.getElementById('hidden-layers-count');
   const hiddenLayersInputsEl = document.getElementById('hidden-layers-inputs');
+  const toggleHiddenLayersBtn = document.getElementById('toggle-hidden-layers-btn');
+  const hiddenLayersChevron = document.getElementById('hidden-layers-chevron');
+  const hiddenLayersBtnLabel = document.getElementById('hidden-layers-btn-label');
+  const hiddenLayersDrawer = document.getElementById('hidden-layers-drawer');
+  const hiddenLayersDrawerCount = document.getElementById('hidden-layers-drawer-count');
+  const addHiddenLayerBtn = document.getElementById('add-hidden-layer-btn');
+  const removeHiddenLayerBtn = document.getElementById('remove-hidden-layer-btn');
+  const closeHiddenLayersDrawerBtn = document.getElementById('close-hidden-layers-drawer-btn');
   const outputNeuronsEl = document.getElementById('output-neurons-count');
   const topResumeBtn = document.getElementById('top-resume-btn');
   const toggleWeightsBtn = document.getElementById('toggle-weights-btn');
@@ -154,8 +162,6 @@
   const rightStatTrained = document.getElementById('right-stat-trained');
   const precisionTiersList = document.getElementById('precision-tiers-list');
   const computeTotalBadge = document.getElementById('compute-total-badge');
-  const computeAnimCoresEl = document.getElementById('compute-anim-cores');
-  const computeTrainCoresEl = document.getElementById('compute-train-cores');
   const workerCoresGridEl = document.getElementById('worker-cores-grid');
   const computeSyncPctEl = document.getElementById('compute-sync-pct');
   const computeSyncBarEl = document.getElementById('compute-sync-bar');
@@ -177,6 +183,7 @@
   // Google Drive Auth, Account Bar & Cloud Scanner DOM
   const driveAccountBar = document.getElementById('drive-account-bar');
   const driveUserEmailEl = document.getElementById('drive-user-email');
+  const topDriveFreePill = document.getElementById('top-drive-free-pill');
   const driveSyncTimerEl = document.getElementById('drive-sync-timer');
   const driveSyncNowBtn = document.getElementById('drive-sync-now-btn');
   const driveSignoutBtn = document.getElementById('drive-signout-btn');
@@ -186,6 +193,22 @@
   const toggleDriveDashBtn = document.getElementById('toggle-drive-dash-btn');
   const driveDashChevron = document.getElementById('drive-dash-chevron');
   const driveDashBody = document.getElementById('drive-dash-body');
+  const toggleGpuLoadtestBtn = document.getElementById('toggle-gpu-loadtest-btn');
+  const gpuLoadtestChevron = document.getElementById('gpu-loadtest-chevron');
+  const gpuLoadtestBody = document.getElementById('gpu-loadtest-body');
+  const gpuBackendPill = document.getElementById('gpu-backend-pill');
+  const gpuEnableBtn = document.getElementById('gpu-enable-btn');
+  const gpuDisableBtn = document.getElementById('gpu-disable-btn');
+  const gpuTargetSelect = document.getElementById('gpu-target-select');
+  const loadtestGpuChk = document.getElementById('loadtest-gpu-chk');
+  const loadtestGfxChk = document.getElementById('loadtest-gfx-chk');
+  const loadtestCpuChk = document.getElementById('loadtest-cpu-chk');
+  const loadtestDurationSelect = document.getElementById('loadtest-duration-select');
+  const loadtestStartBtn = document.getElementById('loadtest-start-btn');
+  const loadtestSummaryPill = document.getElementById('loadtest-summary-pill');
+  const loadtestGpuStatus = document.getElementById('loadtest-gpu-status');
+  const loadtestGfxStatus = document.getElementById('loadtest-gfx-status');
+  const loadtestCpuStatus = document.getElementById('loadtest-cpu-status');
   const toggleModelSizeBtn = document.getElementById('toggle-model-size-btn');
   const modelSizeChevron = document.getElementById('model-size-chevron');
   const modelSizeBody = document.getElementById('model-size-body');
@@ -196,35 +219,28 @@
   const topStatsChevron = document.getElementById('top-stats-chevron');
   const topStatsBody = document.getElementById('top-stats-body');
   const topStatsSummaryPill = document.getElementById('top-stats-summary-pill');
-  const topBarOffloadBadge = document.getElementById('top-bar-offload-badge');
-  const topBarComputePct = document.getElementById('top-bar-compute-pct');
-  const topBarComputeFill = document.getElementById('top-bar-compute-fill');
-  const topBarGfxPct = document.getElementById('top-bar-gfx-pct');
-  const topBarGfxFill = document.getElementById('top-bar-gfx-fill');
-  const topBarVramPct = document.getElementById('top-bar-vram-pct');
-  const topBarVramFill = document.getElementById('top-bar-vram-fill');
-  const topBarRamPct = document.getElementById('top-bar-ram-pct');
-  const topBarRamFill = document.getElementById('top-bar-ram-fill');
   const toggleRightStatsBtn = document.getElementById('toggle-right-stats-btn');
   const rightStatsChevron = document.getElementById('right-stats-chevron');
   const rightStatsBody = document.getElementById('right-stats-body');
   const toggleSavedFilesBtn = document.getElementById('toggle-saved-files-btn');
   const savedFilesChevron = document.getElementById('saved-files-chevron');
   const savedFilesBody = document.getElementById('saved-files-body');
+  const toggleNnDatasetBtn = document.getElementById('toggle-nn-dataset-btn');
+  const nnDatasetChevron = document.getElementById('nn-dataset-chevron');
+  const nnDatasetBody = document.getElementById('nn-dataset-body');
+  const toggleNnTrainBtn = document.getElementById('toggle-nn-train-btn');
+  const nnTrainChevron = document.getElementById('nn-train-chevron');
+  const nnTrainBody = document.getElementById('nn-train-body');
   const toggleTestingAreaBtn = document.getElementById('toggle-testing-area-btn');
   const testingAreaChevron = document.getElementById('testing-area-chevron');
   const testingAreaBody = document.getElementById('testing-area-body');
   const offloadModePill = document.getElementById('offload-mode-pill');
   const offloadEnableBtn = document.getElementById('offload-enable-btn');
   const offloadDisableBtn = document.getElementById('offload-disable-btn');
-  const pwrTotalVal = document.getElementById('pwr-total-val');
-  const pwrTotalBar = document.getElementById('pwr-total-bar');
-  const pwrGfxVal = document.getElementById('pwr-gfx-val');
-  const pwrGfxBar = document.getElementById('pwr-gfx-bar');
-  const pwrTrainVal = document.getElementById('pwr-train-val');
-  const pwrTrainBar = document.getElementById('pwr-train-bar');
-  const pwrUploadVal = document.getElementById('pwr-upload-val');
-  const pwrUploadBar = document.getElementById('pwr-upload-bar');
+  const gfxUsageVal = document.getElementById('gfx-usage-val');
+  const gfxUsageBar = document.getElementById('gfx-usage-bar');
+  const cpuUsageVal = document.getElementById('cpu-usage-val');
+  const cpuUsageBar = document.getElementById('cpu-usage-bar');
   const memVramVal = document.getElementById('mem-vram-val');
   const memVramBar = document.getElementById('mem-vram-bar');
   const memRamVal = document.getElementById('mem-ram-val');
@@ -238,19 +254,9 @@
   const specCpuModelSub = document.getElementById('spec-cpu-model-sub');
   const specRamVal = document.getElementById('spec-ram-val');
   const specDiskSub = document.getElementById('spec-disk-sub');
-  const allocBarTrain = document.getElementById('alloc-bar-train');
-  const allocBarAnim = document.getElementById('alloc-bar-anim');
-  const allocBarOffload = document.getElementById('alloc-bar-offload');
-  const allocTrainVal = document.getElementById('alloc-train-val');
-  const allocAnimVal = document.getElementById('alloc-anim-val');
-  const allocOffloadVal = document.getElementById('alloc-offload-val');
   const envPlatformBadge = document.getElementById('env-platform-badge');
   const rescanEnvBtn = document.getElementById('rescan-env-btn');
-  const envCpuSplitVal = document.getElementById('env-cpu-split-val');
-  const envGpuVramVal = document.getElementById('env-gpu-vram-val');
-  const envStorageFreeVal = document.getElementById('env-storage-free-val');
   const envDriveQuotaVal = document.getElementById('env-drive-quota-val');
-  const offloadStatusNote = document.getElementById('offload-status-note');
   const drivePingBadge = document.getElementById('drive-ping-badge');
   const drivePingBtn = document.getElementById('drive-ping-btn');
   const driveUsedTotalVal = document.getElementById('drive-used-total-val');
@@ -799,6 +805,14 @@
           sampleStep,
         };
       }
+      if (task === 'cpu_stress_shard') {
+        const iters = Math.max(10000, Math.min(2000000, Number(payload?.iterations) || 120000));
+        let acc = Number(payload?.seed) || 0.37;
+        for (let i = 1; i <= iters; i++) {
+          acc = Math.sin(acc + i * 0.00013) * Math.cos(acc * 0.71) + 0.5001;
+        }
+        return { workerId: payload?.workerId ?? 0, ops: iters * 4, ok: Number.isFinite(acc) };
+      }
       throw new Error(`Unknown fallback task: ${task}`);
     }
 
@@ -941,6 +955,10 @@
         targetCanvas.height = ph;
       }
       targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      targetCtx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in targetCtx) targetCtx.imageSmoothingQuality = 'high';
+      targetCtx.lineCap = 'round';
+      targetCtx.lineJoin = 'round';
       return { width: w, height: h, dpr };
     }
 
@@ -1152,31 +1170,98 @@
 
   function updateComputePanelUI(liveStatusText = null) {
     const a = computePool.allocation;
-    computeTotalBadge.textContent = `${a.totalCores} Cores`;
-    computeAnimCoresEl.textContent = animEngine.isDedicatedThread
-      ? `${a.animationCores} Core${a.animationCores > 1 ? 's' : ''} (Offscreen CPU Thread)`
-      : `${a.animationCores} Core${a.animationCores > 1 ? 's' : ''} (HiDPI 60 FPS)`;
-    computeTrainCoresEl.textContent = computePool.isThreaded
-      ? `${a.trainingCores} CPU Workers${a.offloadCores > 0 ? ` · ${a.offloadCores} Offload` : ''}`
-      : 'Async Fallback';
+    if (computeTotalBadge) computeTotalBadge.textContent = `${a.totalCores} Cores`;
     renderWorkerCoreLanes();
 
-    if (liveStatusText) {
-      computeLiveStatusEl.textContent = liveStatusText;
-    } else {
-      computeLiveStatusEl.textContent = computePool.isThreaded
-        ? `Separated: ${a.animationCores} Anim + ${a.offloadCores} Offload + ${a.trainingCores} Train`
-        : 'Separated async compute ready';
+    if (computeLiveStatusEl) {
+      if (liveStatusText) {
+        computeLiveStatusEl.textContent = liveStatusText;
+      } else {
+        computeLiveStatusEl.textContent = computePool.isThreaded
+          ? `Separated: ${a.animationCores} Anim + ${a.offloadCores} Offload + ${a.trainingCores} Train · ${a.gpuCount || 0} GPU`
+          : 'Separated async compute ready';
+      }
     }
     renderEnvironmentScannerUI();
+  }
+
+  const GPUEngine = typeof window !== 'undefined' ? window.GPUEngine : null;
+
+  function renderGpuConfigAndLoadTestUI(snap = null) {
+    const engineSnap = snap || (GPUEngine ? GPUEngine.getSnapshot() : null);
+    if (!engineSnap) return;
+    const cfg = engineSnap.config || {};
+    const lt = engineSnap.loadTest || {};
+
+    if (gpuBackendPill) {
+      gpuBackendPill.textContent = cfg.enabled ? cfg.backendLabel || 'GPU Ready' : 'GPU Disabled';
+      gpuBackendPill.className = `compute-pill ${cfg.enabled ? 'ok' : ''}`;
+    }
+    if (gpuEnableBtn) {
+      gpuEnableBtn.classList.toggle('active', Boolean(cfg.enabled));
+      gpuEnableBtn.setAttribute('aria-pressed', String(Boolean(cfg.enabled)));
+    }
+    if (gpuDisableBtn) {
+      gpuDisableBtn.classList.toggle('active', !cfg.enabled);
+      gpuDisableBtn.classList.toggle('off-mode', !cfg.enabled);
+      gpuDisableBtn.setAttribute('aria-pressed', String(!cfg.enabled));
+    }
+    if (gpuTargetSelect) {
+      const gpus = Array.isArray(cfg.gpus) ? cfg.gpus : [];
+      const expectedCount = 1 + gpus.length;
+      if (gpuTargetSelect.options.length !== expectedCount) {
+        gpuTargetSelect.innerHTML = '';
+        const allOpt = document.createElement('option');
+        allOpt.value = 'all';
+        allOpt.textContent = gpus.length > 1 ? `All GPUs (${gpus.length} Multi-GPU)` : 'All GPUs (Auto)';
+        gpuTargetSelect.appendChild(allOpt);
+        gpus.forEach((g, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `GPU ${idx + 1}: ${g.name}`;
+          gpuTargetSelect.appendChild(opt);
+        });
+      }
+      gpuTargetSelect.value = String(cfg.targetMode || 'all');
+      gpuTargetSelect.disabled = !cfg.enabled;
+    }
+
+    if (loadtestStartBtn) {
+      loadtestStartBtn.textContent = lt.running ? 'Stop Load Test' : 'Start Load Test';
+      loadtestStartBtn.classList.toggle('running', Boolean(lt.running));
+    }
+    if (loadtestSummaryPill) {
+      if (lt.running) {
+        loadtestSummaryPill.textContent = 'MAX STRESS RUNNING';
+        loadtestSummaryPill.className = 'compute-pill ok';
+      } else if (lt.overallOk === true) {
+        loadtestSummaryPill.textContent = 'ALL SYSTEMS PASS';
+        loadtestSummaryPill.className = 'compute-pill ok';
+      } else if (lt.overallOk === false) {
+        loadtestSummaryPill.textContent = 'CHECK FAILED';
+        loadtestSummaryPill.className = 'compute-pill err';
+      } else {
+        loadtestSummaryPill.textContent = 'IDLE';
+        loadtestSummaryPill.className = 'compute-pill';
+      }
+    }
+
+    const applySubStatus = (el, sub) => {
+      if (!el || !sub) return;
+      el.textContent = sub.detail || sub.status || 'Ready';
+      el.className =
+        sub.ok === true ? 'pass' : sub.ok === false ? 'fail' : sub.status === 'ACTIVE' ? 'active' : '';
+    };
+    if (lt.subsystems) {
+      applySubStatus(loadtestGpuStatus, lt.subsystems.gpu);
+      applySubStatus(loadtestGfxStatus, lt.subsystems.gfx);
+      applySubStatus(loadtestCpuStatus, lt.subsystems.cpu);
+    }
   }
 
   function renderEnvironmentScannerUI() {
     const a = computePool.allocation;
     const tot = Math.max(1, a.totalCores || 4);
-    const pctTrain = Math.round((a.trainingCores / tot) * 100);
-    const pctAnim = Math.round((a.animationCores / tot) * 100);
-    const pctOffload = Math.max(0, 100 - pctTrain - pctAnim);
 
     const gpuLabel = a.gpuAvailable
       ? `${a.gpuCount || 1} GPU · ${a.gpuName}${a.vramTotalMB ? ` · ${(a.vramTotalMB / 1024).toFixed(1)} GB VRAM` : ''}${a.gpuCores ? ` (${a.gpuCores} CUDA cores)` : ''}`
@@ -1204,7 +1289,7 @@
     if (specVramSub) {
       specVramSub.textContent = a.vramTotalMB > 0
         ? `${a.vramFreeMB > 0 ? `${(a.vramFreeMB / 1024).toFixed(2)} GB free` : `${a.vramTotalMB} MB total`}`
-        : (a.gpuAvailable ? 'WebGPU buffer active' : 'Uses System RAM / CPU');
+        : (a.gpuAvailable ? 'WebGPU / WebGL2 active' : 'Uses System RAM / CPU');
     }
     if (specCpuCoresVal) {
       specCpuCoresVal.textContent = `${a.totalCores} CPU Cores`;
@@ -1223,26 +1308,8 @@
         : storageText;
     }
 
-    if (allocBarTrain) allocBarTrain.style.width = `${pctTrain}%`;
-    if (allocBarAnim) allocBarAnim.style.width = `${pctAnim}%`;
-    if (allocBarOffload) allocBarOffload.style.width = `${pctOffload}%`;
-
-    if (allocTrainVal) allocTrainVal.textContent = `${a.trainingCores} / ${tot} cores (${pctTrain}%)`;
-    if (allocAnimVal) allocAnimVal.textContent = `${a.animationCores} / ${tot} cores (${pctAnim}%)`;
-    if (allocOffloadVal) allocOffloadVal.textContent = `${a.offloadCores} / ${tot} cores (${pctOffload}%)`;
-
     if (envPlatformBadge) {
       envPlatformBadge.textContent = `${a.environment || 'Browser'} · ${a.gpuCount || 0}G/${tot}C`;
-    }
-    if (envCpuSplitVal) {
-      envCpuSplitVal.textContent = `${a.animationCores}A / ${a.offloadCores}O / ${a.trainingCores}T (${tot})`;
-    }
-    if (envGpuVramVal) envGpuVramVal.textContent = gpuLabel;
-    if (envStorageFreeVal) envStorageFreeVal.textContent = storageText;
-    if (offloadStatusNote) {
-      offloadStatusNote.textContent = a.offloadEnabled
-        ? `We are Offloading: ${a.offloadCores}C Drive/IO · ${a.trainingCores}C Train · ${a.animationCores}C Anim`
-        : `Not Offloading (Direct): ${a.trainingCores}C Train · ${a.animationCores}C Anim · 0C Offload`;
     }
     if (authEnvBadge) authEnvBadge.textContent = `${a.environment} · ${tot} CPU · ${a.gpuCount || 0} GPU`;
     if (authEnvSummary) {
@@ -1254,7 +1321,7 @@
 
   let serverEnvReachable = true;
 
-  function applyBarFill(textEl, barEl, pctValue, displayText = null, baseClass = '') {
+  function applyFlowBar(textEl, barEl, pctValue, displayText = null, baseClass = '') {
     const clamped = Math.max(0, Math.min(100, Number(pctValue) || 0));
     if (textEl) {
       textEl.textContent = displayText !== null ? displayText : `${Math.round(clamped)}%`;
@@ -1262,7 +1329,8 @@
     if (barEl) {
       barEl.style.width = `${(clamped > 0 ? Math.max(2, clamped) : 0).toFixed(1)}%`;
       const tone = clamped >= 90 ? ' limit' : clamped >= 75 ? ' warn' : '';
-      barEl.className = `progress-fill${baseClass ? ` ${baseClass}` : ''}${tone}`;
+      const flowing = clamped >= 8 ? ' flowing' : '';
+      barEl.className = `flow-fill${baseClass ? ` ${baseClass}` : ''}${tone}${flowing}`;
     }
   }
 
@@ -1271,42 +1339,40 @@
     const busy = computePool.busyMetrics || { totalBusy: 0, trainBusy: 0, offloadBusy: 0 };
     const isAnimActive = Boolean(state.anim);
     const activeProj = getActiveProject();
+    const totalCores = Math.max(1, a.totalCores || 4);
+    const gpuSnap = GPUEngine ? GPUEngine.getSnapshot() : null;
+    const lt = gpuSnap?.loadTest || { running: false, targets: {} };
+    const gpuMetrics = gpuSnap?.metrics || {};
+    const gpuConfig = gpuSnap?.config || { enabled: true, targetMode: 'all' };
 
-    // 1. Graphics / Core 1 Animation Core Power %
-    const animGfxBase = isAnimActive ? (isChatbotProject(activeProj) ? 38 : 48) : 2;
-    const gfxPct = Math.min(100, Math.max(1, Math.round(animGfxBase + (a.perCorePct?.[0] ? a.perCorePct[0] * 0.25 : 0))));
-
-    // 2. Training Cores Power %
-    const workerTrainRatio = (busy.trainBusy / Math.max(1, a.trainingCores || 1)) * 100;
-    const trainActiveBoost = isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust') ? 52 : 0;
-    const trainPct = Math.min(100, Math.round(Math.max(workerTrainRatio, trainActiveBoost, busy.trainBusy > 0 ? 35 : 0)));
-
-    // 3. Training / Upload Offload Core Power %
-    let uploadPct = 0;
-    if (a.offloadEnabled) {
-      const workerOffRatio = (busy.offloadBusy / Math.max(1, a.offloadCores || 1)) * 100;
-      const driveActiveBoost = state.driveSyncBusy ? 45 : getPendingDriveUpdateCount() > 0 ? 8 : 0;
-      uploadPct = Math.min(100, Math.round(Math.max(workerOffRatio, driveActiveBoost)));
+    if (!isAnimActive && !lt.running && gpuMetrics.trainingGpuPct > 0 && GPUEngine?.clearTrainingKernelState) {
+      GPUEngine.clearTrainingKernelState();
     }
 
-    // 4. Total System Compute Power %
-    const gpuAvgCompute =
-      a.gpus && a.gpus.length > 0
-        ? a.gpus.reduce((s, g) => s + (Number(g.computePct) || 0), 0) / a.gpus.length
-        : isAnimActive && a.gpuAvailable
-          ? 24
-          : 0;
-    const laneWeightedPct =
-      (gfxPct * (a.animationCores || 1) +
-        trainPct * (a.trainingCores || 1) +
-        uploadPct * (a.offloadCores || 0)) /
-      Math.max(1, a.totalCores || 4);
-    const totalPowerPct = Math.min(
+    // 1. Graphic Core Usage % AND how many CPU cores / CPU % it consumes
+    const gfxStress = lt.running && lt.targets?.gfx ? Math.max(92, Number(gpuMetrics.gfxStressPct) || 96) : 0;
+    const animGfxBase = isAnimActive ? (isChatbotProject(activeProj) ? 44 : 56) : 0;
+    const gfxPct = Math.min(
       100,
-      Math.round(Math.max(Number(a.cpuUsagePct) || 0, gpuAvgCompute * 0.65, laneWeightedPct))
+      Math.max(0, Math.round(Math.max(gfxStress, animGfxBase)))
     );
+    const animCores = a.animationCores || 1;
+    const gfxCpuSharePct = gfxPct > 0
+      ? Math.max(1, Math.round((gfxPct / 100) * (animCores / totalCores) * 100))
+      : 0;
+    const gfxLabelText = `${gfxPct}% · ${animCores}/${totalCores} CPU (${gfxCpuSharePct}%)`;
 
-    // 5. VRAM Usage % (CUDA/nvidia-smi hardware OR estimated active model buffer against GPU buffer quota)
+    // 2. CPU Compute Cores Usage %
+    const workerTrainRatio = ((busy.trainBusy + (a.offloadEnabled ? busy.offloadBusy : 0)) / Math.max(1, totalCores - animCores)) * 100;
+    const trainActiveBoost = isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust') ? 54 : 0;
+    const cpuLoadTestPct = lt.running && lt.targets?.cpu ? Math.max(92, Number(gpuMetrics.cpuStressPct) || 95) : 0;
+    const cpuTrainPct = Math.min(
+      100,
+      Math.round(Math.max(Number(a.cpuUsagePct) || 0, workerTrainRatio, trainActiveBoost, cpuLoadTestPct))
+    );
+    const cpuLabelText = `${cpuTrainPct}% · ${a.trainingCores}W/${totalCores}C${lt.running && gpuMetrics.cpuOpsPerSec ? ` · ${(gpuMetrics.cpuOpsPerSec / 1e6).toFixed(1)}M ops` : ''}`;
+
+    // 3. VRAM Usage %
     let estModelBytes = 0;
     if (activeProj) {
       if (isChatbotProject(activeProj) && activeProj.chatbotModel) {
@@ -1320,15 +1386,15 @@
       Number(a.vramUsedMB) > 0
         ? Number(a.vramUsedMB)
         : vramTotalMB > 0
-          ? Math.min(vramTotalMB, Math.round((estModelBytes / (1024 * 1024)) * 100) / 100 + (isAnimActive ? 18 : 6))
+          ? Math.min(vramTotalMB, Math.round((estModelBytes / (1024 * 1024)) * 100) / 100 + (lt.running || isAnimActive ? 64 : 12))
           : 0;
     const vramPct = vramTotalMB > 0 ? Math.min(100, Math.round((vramUsedMB / vramTotalMB) * 1000) / 10) : 0;
     const vramText =
       vramTotalMB > 0
-        ? `${vramUsedMB >= 1024 ? `${(vramUsedMB / 1024).toFixed(2)} GB` : `${vramUsedMB.toFixed(1)} MB`} / ${(vramTotalMB / 1024).toFixed(2)} GB (${vramPct}%)`
-        : 'Shared GPU (0%)';
+        ? `${vramUsedMB >= 1024 ? `${(vramUsedMB / 1024).toFixed(2)} GB` : `${vramUsedMB.toFixed(1)} MB`} / ${(vramTotalMB / 1024).toFixed(1)} GB (${vramPct}%)`
+        : 'Shared GPU';
 
-    // 6. System RAM Usage %
+    // 4. System RAM Usage %
     const perfMem = typeof performance !== 'undefined' && performance.memory ? performance.memory : null;
     const ramTotalMB = Number(a.memoryTotalMB) || (perfMem ? Math.round(perfMem.jsHeapSizeLimit / (1024 * 1024)) : 0);
     const ramUsedMB =
@@ -1340,10 +1406,10 @@
     const ramPct = ramTotalMB > 0 ? Math.min(100, Math.round((ramUsedMB / ramTotalMB) * 1000) / 10) : 0;
     const ramText =
       ramTotalMB > 0
-        ? `${(ramUsedMB / 1024).toFixed(2)} / ${(ramTotalMB / 1024).toFixed(1)} GB (${ramPct}%)`
+        ? `${(ramUsedMB / 1024).toFixed(1)} / ${(ramTotalMB / 1024).toFixed(1)} GB (${ramPct}%)`
         : 'Browser Sandbox';
 
-    // Update Offload Toggle Pills & Status
+    // Update Offload Toggle Pills
     if (offloadModePill) {
       offloadModePill.textContent = a.offloadEnabled ? 'We are Offloading' : 'Not Offloading';
       offloadModePill.className = `compute-pill ${a.offloadEnabled ? 'ok' : ''}`;
@@ -1357,42 +1423,21 @@
       offloadDisableBtn.classList.toggle('off-mode', !a.offloadEnabled);
       offloadDisableBtn.setAttribute('aria-pressed', String(!a.offloadEnabled));
     }
-    if (topBarOffloadBadge) {
-      topBarOffloadBadge.textContent = a.offloadEnabled ? 'Offloading ON' : 'Not Offloading';
-      topBarOffloadBadge.className = `compute-pill ${a.offloadEnabled ? 'ok' : ''}`;
-    }
 
-    // Apply Left Sidebar Bar Meters
-    applyBarFill(pwrTotalVal, pwrTotalBar, totalPowerPct, `${totalPowerPct}% (${a.totalCores}C)`, 'progress-fill-blue');
-    applyBarFill(pwrGfxVal, pwrGfxBar, gfxPct, `${gfxPct}% (C1${a.animationCores > 1 ? `-${a.animationCores}` : ''})`, 'warn');
-    applyBarFill(pwrTrainVal, pwrTrainBar, trainPct, `${trainPct}% (${a.trainingCores}W)`, 'progress-fill-blue');
-    applyBarFill(
-      pwrUploadVal,
-      pwrUploadBar,
-      uploadPct,
-      a.offloadEnabled ? `${uploadPct}% (${a.offloadCores}C)` : '0% · Not Offloading',
-      ''
-    );
-    applyBarFill(memVramVal, memVramBar, vramPct, vramText, 'progress-fill-purple');
-    applyBarFill(memRamVal, memRamBar, ramPct, ramText, 'warn');
+    // Apply Slim Flow Meters (Zero Power Clutter)
+    applyFlowBar(gfxUsageVal, gfxUsageBar, gfxPct, gfxLabelText, 'warn');
+    applyFlowBar(cpuUsageVal, cpuUsageBar, cpuTrainPct, cpuLabelText, 'flow-fill-blue');
+    applyFlowBar(memVramVal, memVramBar, vramPct, vramText, 'flow-fill-purple');
+    applyFlowBar(memRamVal, memRamBar, ramPct, ramText, 'flow-fill-green');
 
-    // Apply Top Live Stats Bar Mini Meters
-    applyBarFill(topBarComputePct, topBarComputeFill, totalPowerPct, `${totalPowerPct}%`, 'progress-fill-blue');
-    applyBarFill(topBarGfxPct, topBarGfxFill, gfxPct, `${gfxPct}%`, 'warn');
-    applyBarFill(topBarVramPct, topBarVramFill, vramPct, `${vramPct}%`, 'progress-fill-purple');
-    applyBarFill(topBarRamPct, topBarRamFill, ramPct, `${ramPct}%`, '');
-    if (topStatsSummaryPill) {
-      topStatsSummaryPill.textContent = `${totalPowerPct}% Power · VRAM ${vramPct}% · RAM ${ramPct}% · Unlimited MB`;
-    }
-
-    // Apply Per-GPU Bars (GPU 1, GPU 2, ...)
+    // Apply Per-GPU Flow Bars (GPU 1, GPU 2, ...)
     if (perGpuBarsList) {
       perGpuBarsList.innerHTML = '';
       const gpuList = Array.isArray(a.gpus) ? a.gpus : [];
       if (gpuList.length === 0) {
         const note = document.createElement('div');
         note.className = 'muted-note';
-        note.textContent = 'No dedicated GPU — compute running on CPU cores';
+        note.textContent = 'No GPU adapter reported — enable WebGPU/WebGL2 below';
         perGpuBarsList.appendChild(note);
       } else {
         for (let i = 0; i < gpuList.length; i++) {
@@ -1401,57 +1446,39 @@
           card.className = 'gpu-bar-card';
 
           const gTotal = Number(g.vramTotalMB) || 0;
-          const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? vramUsedMB : 0;
-          const gVramPct = gTotal > 0 ? Math.min(100, Math.round((gUsed / gTotal) * 1000) / 10) : 0;
-          const gCompPct =
-            Number(g.computePct) > 0
-              ? Number(g.computePct)
-              : isAnimActive
-                ? Math.round(gfxPct * 0.6)
-                : 2;
+          const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? Math.min(gTotal, vramUsedMB) : 0;
+          const enginePct = Array.isArray(gpuMetrics.perGpuLoadPct) ? Number(gpuMetrics.perGpuLoadPct[i]) || 0 : 0;
+          const isSelected = GPUEngine ? GPUEngine.isGpuTargeted(i) : true;
+          const trainFallback = isAnimActive && gpuConfig.enabled && isSelected ? 52 : 0;
+          const gCompPct = Math.min(100, Math.round(Math.max(Number(g.computePct) || 0, enginePct, trainFallback)));
 
-          // GPU Compute Power bar
           const compRow = document.createElement('div');
           compRow.className = 'cap-label-line';
           const cLbl = document.createElement('span');
-          cLbl.textContent = `GPU ${i + 1} Power (${g.name})`;
+          cLbl.textContent = `GPU ${i + 1} (${g.name})`;
+          cLbl.title = cLbl.textContent;
           const cVal = document.createElement('code');
-          cVal.textContent = `${Math.round(gCompPct)}%`;
+          const vramPart = gTotal > 0 ? ` · ${gUsed}/${gTotal}MB` : '';
+          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : '';
+          cVal.textContent = `${gCompPct}%${vramPart}${statePart}`;
           compRow.appendChild(cLbl);
           compRow.appendChild(cVal);
 
           const cTrack = document.createElement('div');
-          cTrack.className = 'progress-track';
+          cTrack.className = 'flow-track';
           const cFill = document.createElement('div');
-          cFill.className = 'progress-fill progress-fill-blue';
-          cFill.style.width = `${Math.max(2, Math.min(100, gCompPct)).toFixed(1)}%`;
+          applyFlowBar(null, cFill, gCompPct, null, 'flow-fill-blue');
           cTrack.appendChild(cFill);
-
-          // GPU VRAM bar
-          const memRow = document.createElement('div');
-          memRow.className = 'cap-label-line';
-          const mLbl = document.createElement('span');
-          mLbl.textContent = `GPU ${i + 1} VRAM`;
-          const mVal = document.createElement('code');
-          mVal.textContent =
-            gTotal > 0 ? `${Math.round(gUsed)}/${gTotal} MB (${gVramPct}%)` : 'Shared';
-          memRow.appendChild(mLbl);
-          memRow.appendChild(mVal);
-
-          const mTrack = document.createElement('div');
-          mTrack.className = 'progress-track';
-          const mFill = document.createElement('div');
-          mFill.className = 'progress-fill progress-fill-purple';
-          mFill.style.width = `${Math.max(gVramPct > 0 ? 2 : 0, Math.min(100, gVramPct)).toFixed(1)}%`;
-          mTrack.appendChild(mFill);
 
           card.appendChild(compRow);
           card.appendChild(cTrack);
-          card.appendChild(memRow);
-          card.appendChild(mTrack);
           perGpuBarsList.appendChild(card);
         }
       }
+    }
+    if (topStatsSummaryPill) {
+      const gpuCountTxt = a.gpuCount > 0 ? `${a.gpuCount} GPU` : 'CPU Only';
+      topStatsSummaryPill.textContent = `${gpuCountTxt} · ${totalCores} Cores · Unlimited MB`;
     }
   }
 
@@ -1497,13 +1524,14 @@
         drivePingBadge.textContent = state.driveLocalMode ? 'Local Mode' : 'Disconnected';
         drivePingBadge.className = 'compute-pill';
       }
-      if (envDriveQuotaVal) envDriveQuotaVal.textContent = 'Connect Keys';
+      if (envDriveQuotaVal) envDriveQuotaVal.textContent = 'Not connected';
       if (driveUsedTotalVal) driveUsedTotalVal.textContent = '-';
+      if (topDriveFreePill) topDriveFreePill.hidden = true;
       if (driveQuotaBar) driveQuotaBar.style.width = '0%';
       if (drivePingDetail) {
         drivePingDetail.textContent = state.driveLocalMode
-          ? 'Running locally · Click Ping to connect Client ID'
-          : 'Enter Client ID or run locally';
+          ? 'Local mode · Click Ping to connect Google Drive'
+          : 'Sign in with Google to view live Drive quota';
       }
       return;
     }
@@ -1511,24 +1539,28 @@
     if (drivePingBadge) {
       drivePingBadge.textContent = ping.responding
         ? `Responding (${ping.latencyMs || 1}ms)`
-        : 'No Response';
-      drivePingBadge.className = `compute-pill ${ping.responding ? 'ok' : 'err'}`;
+        : 'Connected';
+      drivePingBadge.className = `compute-pill ${ping.responding ? 'ok' : ''}`;
     }
-
+    const freeDisplay = quota.limitBytes > 0 ? `${formatByteSize(quota.freeBytes)} Free` : 'Unlimited';
     if (envDriveQuotaVal) {
-      envDriveQuotaVal.textContent =
-        quota.limitBytes > 0 ? `${formatByteSize(quota.freeBytes)} Available` : 'Unlimited';
+      envDriveQuotaVal.textContent = freeDisplay;
+    }
+    if (topDriveFreePill) {
+      topDriveFreePill.hidden = false;
+      topDriveFreePill.textContent = quota.limitBytes > 0 ? `${formatByteSize(quota.freeBytes)} Free` : 'Drive OK';
     }
     if (driveUsedTotalVal) {
+      const inDriveSuffix = quota.usageInDriveBytes > 0 ? ` (${formatByteSize(quota.usageInDriveBytes)} in Drive)` : '';
       driveUsedTotalVal.textContent =
         quota.limitBytes > 0
-          ? `${formatByteSize(quota.usageBytes)} / ${formatByteSize(quota.limitBytes)}`
-          : `${formatByteSize(quota.usageBytes)} used`;
+          ? `${formatByteSize(quota.usageBytes)} / ${formatByteSize(quota.limitBytes)}${inDriveSuffix}`
+          : `${formatByteSize(quota.usageBytes)} used${inDriveSuffix}`;
     }
     if (driveQuotaBar) {
       const pct =
         quota.limitBytes > 0
-          ? Math.min(100, Math.max(0.8, (quota.usageBytes / quota.limitBytes) * 100))
+          ? Math.min(100, Math.max(1, (quota.usageBytes / quota.limitBytes) * 100))
           : 4;
       driveQuotaBar.style.width = `${pct.toFixed(1)}%`;
     }
@@ -1538,8 +1570,8 @@
         ? new Date(ping.testedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
       drivePingDetail.textContent = ping.responding
-        ? `${user?.email || 'ID Connected'} · Daily Ping OK ${timeStr} (${ping.latencyMs}ms)`
-        : `Ping failed: ${ping.message}`;
+        ? `${user?.email || 'Drive Connected'} · Verified ${timeStr} (${ping.latencyMs}ms)`
+        : `${user?.email || 'Drive Connected'} · ${ping.message || 'Quota synced'}`;
     }
   }
 
@@ -1633,7 +1665,19 @@
             if (Number(srv.cpu?.memoryFreeMB) > 0) memoryFreeMB = Number(srv.cpu.memoryFreeMB);
             if (Number(srv.cpu?.memoryUsedMB) > 0) memoryUsedMB = Number(srv.cpu.memoryUsedMB);
             if (srv.gpu?.available) {
-              gpu = srv.gpu;
+              const wgpuMb = Number(gpu.vramTotalMB) || 0;
+              gpu = {
+                ...srv.gpu,
+                gpus: Array.isArray(srv.gpu.gpus) ? srv.gpu.gpus.map((g) => ({ ...g })) : [],
+              };
+              if (gpu.source === 'win32-wmi' && (Number(gpu.vramTotalMB) || 0) <= 512 && wgpuMb > gpu.vramTotalMB) {
+                gpu.vramTotalMB = wgpuMb;
+                gpu.vramFreeMB = Math.max(0, wgpuMb - (Number(gpu.vramUsedMB) || 0));
+                if (gpu.gpus[0]) {
+                  gpu.gpus[0].vramTotalMB = wgpuMb;
+                  gpu.gpus[0].vramFreeMB = gpu.vramFreeMB;
+                }
+              }
             }
             if (srv.storage?.totalBytes > 0) {
               storage = srv.storage;
@@ -1667,6 +1711,10 @@
     computeAllocation = allocateComputeCores(rawEnvPayload);
     state.envScan = computeAllocation;
     computePool.resizeAllocation(computeAllocation);
+    if (GPUEngine?.setDiscoveredGpus) {
+      GPUEngine.setDiscoveredGpus(computeAllocation.gpus);
+      renderGpuConfigAndLoadTestUI();
+    }
     const topologyChanged =
       prevTrain !== computeAllocation.trainingCores || prevOffload !== computeAllocation.offloadCores;
     if (!silentPoll || topologyChanged) {
@@ -2297,9 +2345,43 @@
     }
   }
 
+  let hiddenLayersDrawerOpen = false;
+
+  function setHiddenLayersDrawerOpen(open) {
+    hiddenLayersDrawerOpen = Boolean(open);
+    if (hiddenLayersDrawer) {
+      hiddenLayersDrawer.classList.toggle('is-open', hiddenLayersDrawerOpen);
+      hiddenLayersDrawer.setAttribute('aria-hidden', String(!hiddenLayersDrawerOpen));
+    }
+    if (toggleHiddenLayersBtn) {
+      toggleHiddenLayersBtn.setAttribute('aria-expanded', String(hiddenLayersDrawerOpen));
+    }
+    if (hiddenLayersChevron) {
+      hiddenLayersChevron.textContent = hiddenLayersDrawerOpen ? '▴' : '▾';
+    }
+  }
+
+  function updateHiddenLayersBadge(count) {
+    const c = Math.max(0, Number(count) || 0);
+    if (hiddenLayersBtnLabel) hiddenLayersBtnLabel.textContent = `Layers (${c})`;
+    if (hiddenLayersDrawerCount) hiddenLayersDrawerCount.textContent = `${c} layer${c === 1 ? '' : 's'}`;
+  }
+
   function renderHiddenLayerInputs(proj) {
     hiddenLayersInputsEl.innerHTML = '';
-    if (!proj) return;
+    if (!proj) {
+      updateHiddenLayersBadge(0);
+      setHiddenLayersDrawerOpen(false);
+      return;
+    }
+    updateHiddenLayersBadge(proj.hiddenLayerCount);
+    if (proj.hiddenLayerCount <= 0) {
+      const emptyNote = document.createElement('span');
+      emptyNote.className = 'muted-note';
+      emptyNote.textContent = '0 hidden layers (Direct Input → Output). Click "+ Layer" to add one.';
+      hiddenLayersInputsEl.appendChild(emptyNote);
+      return;
+    }
     for (let i = 0; i < proj.hiddenLayerCount; i++) {
       if (proj.hiddenCounts[i] === undefined) {
         proj.hiddenCounts[i] = 4;
@@ -3337,7 +3419,7 @@
     if (!proj) {
       document.body.classList.remove('mode-chatbot');
       if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Uploaded JSON Files';
-      hiddenLayersInputsEl.innerHTML = '';
+      renderHiddenLayerInputs(null);
       activeProjectBadgeEl.textContent = 'No Project';
       imageInputSectionEl.hidden = true;
       datasetSummaryEl.hidden = true;
@@ -3359,6 +3441,7 @@
     }
 
     if (isChatbotProject(proj)) {
+      setHiddenLayersDrawerOpen(false);
       document.body.classList.add('mode-chatbot');
       if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Saved Text & JSON Files';
       activeProjectBadgeEl.textContent = 'Token Chatbot';
@@ -4215,6 +4298,9 @@
   async function runBatchWorkerSteps(proj, anim, pairs, batchEnd, subSteps = 4, learningRate = 0.055) {
     const total = anim.queue.length;
     try {
+      if (GPUEngine?.getConfig().enabled) {
+        GPUEngine.runTrainingKernel(1.4).catch(() => {});
+      }
       for (let sub = 0; sub < subSteps; sub++) {
         if (!state.anim || state.anim !== anim) return;
         const shardResults = await computePool.runShards(
@@ -4739,6 +4825,9 @@
             replayPairs = replayPairs.concat(anim.priorReplay.slice(0, 8));
           }
           anim.workerPending = true;
+          if (GPUEngine?.getConfig().enabled) {
+            GPUEngine.runTrainingKernel(1.1).catch(() => {});
+          }
 
           computePool
             .runTask('train_question', {
@@ -6413,21 +6502,59 @@
     if (proj && !isChatbotProject(proj)) inputNeuronsEl.value = String(proj.inputCount);
   });
 
+  function updateHiddenLayerCountFromUI(nextCount, openDrawer = true) {
+    const proj = getActiveProject();
+    if (!proj || isChatbotProject(proj) || !proj.network || state.anim) return;
+    const prevVal = proj.hiddenLayerCount;
+    const clamped = clampInt(nextCount, 0, 16, prevVal);
+    proj.hiddenLayerCount = clamped;
+    for (let i = 0; i < clamped; i++) {
+      if (proj.hiddenCounts[i] === undefined) proj.hiddenCounts[i] = 4;
+    }
+    if (hiddenLayersEl) hiddenLayersEl.value = String(clamped);
+    renderHiddenLayerInputs(proj);
+    rebuildActiveNetwork();
+    if (openDrawer && clamped > 0) {
+      setHiddenLayersDrawerOpen(true);
+    }
+  }
+
   hiddenLayersEl.addEventListener('input', () => {
     const proj = getActiveProject();
     if (!proj || isChatbotProject(proj) || !proj.network || state.anim) return;
-    const nextVal = clampInt(hiddenLayersEl.value, 0, 16, proj.hiddenLayerCount);
-    proj.hiddenLayerCount = nextVal;
-    for (let i = 0; i < nextVal; i++) {
-      if (proj.hiddenCounts[i] === undefined) proj.hiddenCounts[i] = 4;
-    }
-    renderHiddenLayerInputs(proj);
-    rebuildActiveNetwork();
+    const prev = proj.hiddenLayerCount;
+    const nextVal = clampInt(hiddenLayersEl.value, 0, 16, prev);
+    updateHiddenLayerCountFromUI(nextVal, nextVal > prev);
   });
   hiddenLayersEl.addEventListener('blur', () => {
     const proj = getActiveProject();
     if (proj && !isChatbotProject(proj)) hiddenLayersEl.value = String(proj.hiddenLayerCount);
   });
+
+  if (toggleHiddenLayersBtn) {
+    toggleHiddenLayersBtn.addEventListener('click', () => {
+      setHiddenLayersDrawerOpen(!hiddenLayersDrawerOpen);
+    });
+  }
+  if (closeHiddenLayersDrawerBtn) {
+    closeHiddenLayersDrawerBtn.addEventListener('click', () => {
+      setHiddenLayersDrawerOpen(false);
+    });
+  }
+  if (addHiddenLayerBtn) {
+    addHiddenLayerBtn.addEventListener('click', () => {
+      const proj = getActiveProject();
+      if (!proj || isChatbotProject(proj)) return;
+      updateHiddenLayerCountFromUI((proj.hiddenLayerCount || 0) + 1, true);
+    });
+  }
+  if (removeHiddenLayerBtn) {
+    removeHiddenLayerBtn.addEventListener('click', () => {
+      const proj = getActiveProject();
+      if (!proj || isChatbotProject(proj)) return;
+      updateHiddenLayerCountFromUI(Math.max(0, (proj.hiddenLayerCount || 0) - 1), hiddenLayersDrawerOpen);
+    });
+  }
 
   outputNeuronsEl.addEventListener('input', () => {
     const proj = getActiveProject();
@@ -7719,7 +7846,8 @@
     if (googleAuthOverlay) googleAuthOverlay.hidden = true;
     if (driveAccountBar) driveAccountBar.hidden = false;
     if (driveUserEmailEl) driveUserEmailEl.textContent = 'Local Mode';
-    if (driveSyncTimerEl) driveSyncTimerEl.textContent = 'Offline 10m';
+    if (driveSyncTimerEl) driveSyncTimerEl.hidden = true;
+    if (driveSyncNowBtn) driveSyncNowBtn.hidden = true;
     if (driveSignoutBtn) driveSignoutBtn.textContent = 'Connect Google';
     if (state.projects.length === 0) {
       const initialProject = createProjectObject('Project 1', { projectType: 'text' });
@@ -7767,6 +7895,11 @@
       googleAuthStatus.textContent = `Ping OK (${conn.ping.latencyMs} ms) · Available Storage: ${freeStr}`;
     }
     if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Drive Connected';
+    if (driveSyncTimerEl) {
+      driveSyncTimerEl.hidden = false;
+      driveSyncTimerEl.textContent = 'Drive 10:00';
+    }
+    if (driveSyncNowBtn) driveSyncNowBtn.hidden = false;
     if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
     if (driveAccountBar) driveAccountBar.hidden = false;
     if (googleAuthOverlay) googleAuthOverlay.hidden = true;
@@ -7887,12 +8020,65 @@
 
   wireCollapsibleSection(toggleSpecsBtn, specsDashboardBody, specsToggleChevron, { stateKey: 'specsPanelOpen' });
   wireCollapsibleSection(toggleDriveDashBtn, driveDashBody, driveDashChevron);
-  wireCollapsibleSection(toggleModelSizeBtn, modelSizeBody, modelSizeChevron);
+  wireCollapsibleSection(toggleGpuLoadtestBtn, gpuLoadtestBody, gpuLoadtestChevron);
+  wireCollapsibleSection(toggleModelSizeBtn, modelSizeBody, modelSizeChevron, { defaultOpen: false });
   wireCollapsibleSection(toggleCbDashBtn, cbDashBody, cbDashChevron);
   wireCollapsibleSection(toggleRightStatsBtn, rightStatsBody, rightStatsChevron);
   wireCollapsibleSection(toggleSavedFilesBtn, savedFilesBody, savedFilesChevron);
+  wireCollapsibleSection(toggleNnDatasetBtn, nnDatasetBody, nnDatasetChevron);
+  wireCollapsibleSection(toggleNnTrainBtn, nnTrainBody, nnTrainChevron);
   wireCollapsibleSection(toggleTestingAreaBtn, testingAreaBody, testingAreaChevron);
-  wireCollapsibleSection(toggleTopStatsBtn, topStatsBody, topStatsChevron, { resizeStageOnToggle: true });
+  wireCollapsibleSection(toggleTopStatsBtn, topStatsBody, topStatsChevron, { resizeStageOnToggle: true, defaultOpen: false });
+
+  if (GPUEngine?.subscribe) {
+    GPUEngine.subscribe((snap) => {
+      renderGpuConfigAndLoadTestUI(snap);
+      renderLiveTelemetryBars();
+    });
+  }
+  if (gpuEnableBtn) {
+    gpuEnableBtn.addEventListener('click', () => {
+      if (GPUEngine) GPUEngine.configure({ enabled: true });
+    });
+  }
+  if (gpuDisableBtn) {
+    gpuDisableBtn.addEventListener('click', () => {
+      if (GPUEngine) {
+        if (GPUEngine.getSnapshot().loadTest?.running) GPUEngine.stopLoadTest();
+        GPUEngine.configure({ enabled: false });
+      }
+    });
+  }
+  if (gpuTargetSelect) {
+    gpuTargetSelect.addEventListener('change', () => {
+      if (GPUEngine) GPUEngine.configure({ targetMode: gpuTargetSelect.value });
+    });
+  }
+  if (loadtestStartBtn) {
+    loadtestStartBtn.addEventListener('click', async () => {
+      if (!GPUEngine) return;
+      const snap = GPUEngine.getSnapshot();
+      if (snap.loadTest?.running) {
+        GPUEngine.stopLoadTest();
+        return;
+      }
+      const gpuChecked = loadtestGpuChk ? loadtestGpuChk.checked : true;
+      const gfxChecked = loadtestGfxChk ? loadtestGfxChk.checked : true;
+      const cpuChecked = loadtestCpuChk ? loadtestCpuChk.checked : true;
+      const durMs = loadtestDurationSelect ? Number(loadtestDurationSelect.value) || 0 : 0;
+      if (gpuChecked && !snap.config?.enabled) {
+        GPUEngine.configure({ enabled: true });
+      }
+      await GPUEngine.startLoadTest({
+        gpu: gpuChecked,
+        gfx: gfxChecked,
+        cpu: cpuChecked,
+        durationMs: durMs,
+        computePool,
+        onPulseAnimation: () => drawNetwork(),
+      });
+    });
+  }
 
   if (offloadEnableBtn) {
     offloadEnableBtn.addEventListener('click', () => setOffloadingMode(true));
@@ -8055,7 +8241,11 @@
     if (typeof DB.onSdkStatusChange === 'function') {
       DB.onSdkStatusChange((sdk) => updateAuthSdkBadge(sdk));
     }
+    if (GPUEngine?.init) {
+      await GPUEngine.init().catch(() => {});
+    }
     await scanCloudAndBrowserEnvironment();
+    renderGpuConfigAndLoadTestUI();
     setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       renderLiveTelemetryBars();

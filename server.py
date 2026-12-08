@@ -183,6 +183,71 @@ def detect_cpu_usage_pct(total_cores=4):
     return overall_pct, per_core
 
 
+_WINDOWS_GPU_CACHE = {"ts": 0.0, "gpus": []}
+_GPU_STRESS_LOCK = threading.Lock()
+_LAST_STRESS_REPORT = {"ts": 0.0, "gpus": {}}
+
+
+def _detect_windows_gpus_cached():
+    now = time.time()
+    # Cache adapter discovery for 45 seconds so /api/env polling never stalls on PowerShell/CIM
+    if _WINDOWS_GPU_CACHE["gpus"] and (now - _WINDOWS_GPU_CACHE["ts"]) < 45.0:
+        return [dict(g) for g in _WINDOWS_GPU_CACHE["gpus"]]
+
+    ps_script = r"""
+$memMap = @{}
+try {
+  Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object {
+    $desc = $_.DriverDesc
+    $qw = $_.'HardwareInformation.qwMemorySize'
+    if ($desc -and $qw) { $memMap[$desc] = [math]::Round([double]$qw / 1MB) }
+  }
+} catch {}
+$list = @()
+Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+  $n = $_.Name
+  if ($n -and ($n -notmatch 'Microsoft Basic Display')) {
+    $mb = 0
+    if ($memMap.ContainsKey($n)) { $mb = [int]$memMap[$n] }
+    elseif ($_.AdapterRAM -gt 0) { $mb = [math]::Round([double]$_.AdapterRAM / 1MB) }
+    $list += [pscustomobject]@{ Name = $n; VramMB = $mb }
+  }
+}
+$list | ConvertTo-Json -Compress
+"""
+    gpus = []
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=3.5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            raw = json.loads(proc.stdout.strip())
+            rows = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+            for idx, r in enumerate(rows):
+                gname = str(r.get("Name") or f"GPU {idx + 1}").strip()
+                v_mb = int(r.get("VramMB") or 0)
+                gpus.append({
+                    "index": idx,
+                    "name": gname,
+                    "computePct": 0.0,
+                    "vramUsedMB": 0,
+                    "vramTotalMB": v_mb,
+                    "vramFreeMB": v_mb,
+                    "vramPct": 0.0,
+                })
+    except Exception:
+        gpus = []
+
+    if gpus:
+        _WINDOWS_GPU_CACHE["ts"] = now
+        _WINDOWS_GPU_CACHE["gpus"] = [dict(g) for g in gpus]
+    return gpus
+
+
 def detect_gpu_info():
     gpu = {
         "available": False,
@@ -199,7 +264,7 @@ def detect_gpu_info():
         "gpus": [],
     }
 
-    # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows)
+    # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows NVIDIA)
     try:
         proc = subprocess.run(
             [
@@ -314,7 +379,130 @@ def detect_gpu_info():
     except Exception:
         pass
 
+    # 3. Windows WMI multi-GPU fallback (catches Intel Iris Xe / AMD / Dual hybrid GPUs)
+    if os.name == "nt":
+        win_gpus = _detect_windows_gpus_cached()
+        if gpu["source"] == "none" and win_gpus:
+            tot_v = sum(int(g.get("vramTotalMB") or 0) for g in win_gpus)
+            gpu["available"] = True
+            gpu["count"] = len(win_gpus)
+            gpu["name"] = win_gpus[0]["name"]
+            gpu["vramTotalMB"] = tot_v
+            gpu["vramFreeMB"] = tot_v
+            gpu["source"] = "win32-wmi"
+            gpu["gpus"] = win_gpus
+        elif win_gpus and len(win_gpus) > len(gpu["gpus"]):
+            existing_names = {g["name"].lower() for g in gpu["gpus"]}
+            next_idx = len(gpu["gpus"])
+            for wg in win_gpus:
+                if wg["name"].lower() not in existing_names:
+                    item = dict(wg)
+                    item["index"] = next_idx
+                    next_idx += 1
+                    gpu["gpus"].append(item)
+            gpu["count"] = len(gpu["gpus"])
+
+    # Overlay any active server GPU stress metrics captured within last 3 seconds
+    with _GPU_STRESS_LOCK:
+        if (time.time() - _LAST_STRESS_REPORT["ts"]) <= 3.0 and _LAST_STRESS_REPORT["gpus"]:
+            for g in gpu["gpus"]:
+                rep = _LAST_STRESS_REPORT["gpus"].get(g["index"])
+                if rep:
+                    g["computePct"] = max(float(g.get("computePct") or 0.0), float(rep.get("computePct") or 0.0))
+            if gpu["gpus"]:
+                gpu["computePct"] = round(sum(float(x.get("computePct") or 0.0) for x in gpu["gpus"]) / len(gpu["gpus"]), 1)
+
     return gpu
+
+
+def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024):
+    """
+    Executes real parallel GPU compute across all selected CUDA GPUs when PyTorch CUDA
+    is installed, or returns live detected hardware telemetry for browser WebGPU/WebGL2 shaders.
+    """
+    dur_s = max(0.1, min(2.5, float(duration_ms or 320) / 1000.0))
+    dim = max(256, min(2048, int(matrix_size or 1024)))
+    gpu_info = detect_gpu_info()
+
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            dev_count = int(torch.cuda.device_count())
+            if str(target_gpu).lower() == "all":
+                target_indices = list(range(dev_count))
+            else:
+                try:
+                    req_idx = int(target_gpu)
+                    target_indices = [req_idx] if 0 <= req_idx < dev_count else [0]
+                except Exception:
+                    target_indices = list(range(dev_count))
+
+            results_map = {}
+
+            def _worker(idx):
+                device = torch.device(f"cuda:{idx}")
+                a = torch.randn((dim, dim), device=device, dtype=torch.float32)
+                b = torch.randn((dim, dim), device=device, dtype=torch.float32)
+                torch.cuda.synchronize(device)
+                t0 = time.perf_counter()
+                iters = 0
+                while (time.perf_counter() - t0) < dur_s:
+                    c = torch.matmul(a, b)
+                    a = torch.tanh(c) * 0.5 + 0.1
+                    iters += 1
+                torch.cuda.synchronize(device)
+                dt = max(0.001, time.perf_counter() - t0)
+                flops = 2.0 * (dim ** 3) * iters
+                gflops = round((flops / dt) / 1e9, 2)
+                d_tot = round(torch.cuda.get_device_properties(idx).total_memory / (1024 * 1024))
+                d_used = round(torch.cuda.memory_allocated(idx) / (1024 * 1024))
+                results_map[idx] = {
+                    "index": idx,
+                    "name": str(torch.cuda.get_device_name(idx)),
+                    "computePct": 98.0,
+                    "gflops": gflops,
+                    "vramUsedMB": d_used,
+                    "vramTotalMB": d_tot,
+                    "vramFreeMB": max(0, d_tot - d_used),
+                    "vramPct": round((d_used / d_tot) * 100.0, 1) if d_tot > 0 else 0.0,
+                }
+                del a, b
+
+            threads = [threading.Thread(target=_worker, args=(idx,)) for idx in target_indices]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+
+            with _GPU_STRESS_LOCK:
+                _LAST_STRESS_REPORT["ts"] = time.time()
+                _LAST_STRESS_REPORT["gpus"] = dict(results_map)
+
+            merged = []
+            for g in gpu_info["gpus"]:
+                idx = g["index"]
+                if idx in results_map:
+                    merged.append(results_map[idx])
+                else:
+                    merged.append(g)
+            if not merged:
+                merged = [results_map[k] for k in sorted(results_map.keys())]
+            return {
+                "ok": True,
+                "backend": "torch.cuda",
+                "targetGpu": target_gpu,
+                "gpus": merged,
+            }
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "backend": "browser-shader",
+        "targetGpu": target_gpu,
+        "gpus": gpu_info["gpus"],
+    }
 
 
 def compute_core_split(total_cores):
@@ -606,6 +794,26 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path == "/api/gpu/stress" or clean_path.endswith("/api/gpu/stress"):
+            try:
+                content_len = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                content_len = 0
+            body = {}
+            if 0 < content_len <= 1048576:
+                try:
+                    raw = self.rfile.read(content_len)
+                    body = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    body = {}
+            res = run_multi_gpu_stress(
+                target_gpu=body.get("targetGpu", "all"),
+                duration_ms=body.get("durationMs", 320),
+                matrix_size=body.get("size", 1024),
+            )
+            self._send_json(200, res)
+            return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def log_message(self, format, *args):

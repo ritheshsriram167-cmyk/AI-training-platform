@@ -19,8 +19,8 @@
   };
 
   /**
-   * Ensures backing buffer uses at least 2x pixel density (up to 3x) so lines,
-   * hollow neuron circles, and text stay razor-sharp even on 1x / 1.25x Windows scaling.
+   * Ensures backing buffer uses supersampled HiDPI density (at least 2x, up to 3x)
+   * so curved neuron rings, edges, and text stay silky smooth at any OS display scaling.
    */
   function computeEffectiveDpr(rawDpr) {
     const dpr = Number(rawDpr) || 1;
@@ -34,8 +34,41 @@
     return num.toFixed(decimals);
   }
 
-  function snapCoord(v) {
-    return Math.round(v * 2) / 2;
+  function evalCubicCoord(p0, p1, p2, p3, t) {
+    const u = 1 - t;
+    return (
+      u * u * u * p0 +
+      3 * u * u * t * p1 +
+      3 * u * t * t * p2 +
+      t * t * t * p3
+    );
+  }
+
+  function evalEdgePosition(edge, t, useCurved) {
+    const sx = Number(edge.from.x) || 0;
+    const sy = Number(edge.from.y) || 0;
+    const tx = Number(edge.to.x) || 0;
+    const ty = Number(edge.to.y) || 0;
+    if (!useCurved) {
+      return {
+        x: sx + (tx - sx) * t,
+        y: sy + (ty - sy) * t,
+      };
+    }
+    const ctrlOffset = (tx - sx) * 0.44;
+    return {
+      x: evalCubicCoord(sx, sx + ctrlOffset, tx - ctrlOffset, tx, t),
+      y: evalCubicCoord(sy, sy, ty, ty, t),
+    };
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || '').replace('#', '');
+    if (clean.length !== 6) return `rgba(255, 255, 255, ${alpha})`;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   function drawRoundedRectPath(ctx, x, y, w, h, r) {
@@ -53,15 +86,15 @@
     ctx.closePath();
   }
 
-  /** Crisp luminous pulse dot using double concentric circle instead of blurry shadowBlur. */
+  /** Smooth anti-aliased glowing pulse dot without pixel stair-stepping. */
   function drawCrispPulseBead(ctx, x, y, r, color) {
-    const px = snapCoord(x);
-    const py = snapCoord(y);
+    const px = Number(x) || 0;
+    const py = Number(y) || 0;
     ctx.save();
     ctx.beginPath();
-    ctx.arc(px, py, r * 2.1, 0, Math.PI * 2);
+    ctx.arc(px, py, r * 2.25, 0, Math.PI * 2);
     ctx.fillStyle = color;
-    ctx.globalAlpha = 0.24;
+    ctx.globalAlpha = 0.2;
     ctx.fill();
 
     ctx.beginPath();
@@ -72,7 +105,7 @@
   }
 
   /**
-   * Renders a sharp HiDPI 2D frame of the Neural Network canvas.
+   * Renders a silky anti-aliased HiDPI 2D frame of the Neural Network canvas.
    */
   function renderNeuralFrame(ctx, snapshot, now) {
     if (!ctx || !snapshot) return;
@@ -91,49 +124,78 @@
     } = snapshot;
 
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = '#000000';
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (typeof ctx.createRadialGradient === 'function') {
+      const bgGrad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.45,
+        Math.min(width, height) * 0.08,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.78
+      );
+      bgGrad.addColorStop(0, '#090b11');
+      bgGrad.addColorStop(1, '#020204');
+      ctx.fillStyle = bgGrad;
+    } else {
+      ctx.fillStyle = '#05060a';
+    }
     ctx.fillRect(0, 0, width, height);
 
     if (!weights || !nodes.length) return;
 
     const numLayers = nodes.length;
     const showAllWeights = showWeightsBias && edges.length <= 48;
+    const useCurvedEdges = edges.length <= 360;
 
     const isHighlighted = (edge) =>
       hoverNode &&
       ((edge.layer === hoverNode.layer && edge.fromIdx === hoverNode.index) ||
         (edge.layer + 1 === hoverNode.layer && edge.toIdx === hoverNode.index));
 
-    // 1. Sharp connection lines
+    // 1. Smooth anti-aliased connection curves
     ctx.save();
     for (let e = 0; e < edges.length; e++) {
       const edge = edges[e];
       const w = weights[edge.layer]?.[edge.toIdx]?.[edge.fromIdx] ?? 0;
       const highlighted = isHighlighted(edge);
+      const sx = Number(edge.from.x) || 0;
+      const sy = Number(edge.from.y) || 0;
+      const tx = Number(edge.to.x) || 0;
+      const ty = Number(edge.to.y) || 0;
 
       ctx.beginPath();
-      ctx.moveTo(snapCoord(edge.from.x), snapCoord(edge.from.y));
-      ctx.lineTo(snapCoord(edge.to.x), snapCoord(edge.to.y));
+      ctx.moveTo(sx, sy);
+      if (useCurvedEdges && tx - sx >= 28 && typeof ctx.bezierCurveTo === 'function') {
+        const ctrlOffset = (tx - sx) * 0.44;
+        ctx.bezierCurveTo(sx + ctrlOffset, sy, tx - ctrlOffset, ty, tx, ty);
+      } else {
+        ctx.lineTo(tx, ty);
+      }
 
       if (highlighted) {
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
         ctx.globalAlpha = 1;
-        ctx.lineWidth = 2.0;
+        ctx.lineWidth = 2.1;
       } else if (showWeightsBias) {
         const mag = Math.min(1, Math.abs(w) / 2.2);
         ctx.strokeStyle = w >= 0 ? NN_COLORS.edgePos : NN_COLORS.edgeNeg;
-        ctx.globalAlpha = hoverNode ? 0.25 : 0.48 + mag * 0.46;
-        ctx.lineWidth = 1.05 + mag * 1.35;
+        ctx.globalAlpha = hoverNode ? 0.24 : 0.46 + mag * 0.46;
+        ctx.lineWidth = 1.15 + mag * 1.3;
       } else {
         ctx.strokeStyle = NN_COLORS.edgeDefault;
-        ctx.globalAlpha = hoverNode ? 0.22 : 1;
-        ctx.lineWidth = 1.2;
+        ctx.globalAlpha = hoverNode ? 0.22 : 0.85;
+        ctx.lineWidth = 1.25;
       }
       ctx.stroke();
     }
     ctx.restore();
 
-    // 2. Smooth 60fps+ signal pulses along edges
+    // 2. Smooth 60fps+ signal pulses along exact edge paths
     let activeLayerPulse = null;
     if (anim) {
       const elapsed = Math.max(0, (now || performance.now()) - (anim.localStartTime || 0));
@@ -154,9 +216,8 @@
         for (let e = 0; e < edges.length; e++) {
           const edge = edges[e];
           if (edge.layer !== activeWeightLayer) continue;
-          const px = edge.from.x + (edge.to.x - edge.from.x) * localT;
-          const py = edge.from.y + (edge.to.y - edge.from.y) * localT;
-          drawCrispPulseBead(ctx, px, py, beadR, NN_COLORS.forwardPulse);
+          const pt = evalEdgePosition(edge, localT, useCurvedEdges && edge.to.x - edge.from.x >= 28);
+          drawCrispPulseBead(ctx, pt.x, pt.y, beadR, NN_COLORS.forwardPulse);
         }
       } else if (anim.phase === 'backward') {
         const totalDur = anim.backwardDur || Math.max(500, numWeightLayers * 380);
@@ -174,9 +235,8 @@
         for (let e = 0; e < edges.length; e++) {
           const edge = edges[e];
           if (edge.layer !== activeWeightLayer) continue;
-          const px = edge.from.x + (edge.to.x - edge.from.x) * localT;
-          const py = edge.from.y + (edge.to.y - edge.from.y) * localT;
-          drawCrispPulseBead(ctx, px, py, beadR, NN_COLORS.backwardPulse);
+          const pt = evalEdgePosition(edge, localT, useCurvedEdges && edge.to.x - edge.from.x >= 28);
+          drawCrispPulseBead(ctx, pt.x, pt.y, beadR, NN_COLORS.backwardPulse);
         }
       }
     }
@@ -198,18 +258,24 @@
 
         const w = weights[edge.layer]?.[edge.toIdx]?.[edge.fromIdx] ?? 0;
         const text = formatWeightText(w, precisionBits);
-        const tx = Math.round(edge.from.x + (edge.to.x - edge.from.x) * edge.labelT);
-        const ty = Math.round(edge.from.y + (edge.to.y - edge.from.y) * edge.labelT);
+        const labelPos = evalEdgePosition(
+          edge,
+          edge.labelT,
+          useCurvedEdges && edge.to.x - edge.from.x >= 28
+        );
+        const tx = Math.round(labelPos.x);
+        const ty = Math.round(labelPos.y);
 
         const metrics = ctx.measureText(text);
-        const boxW = Math.ceil(metrics.width + 8);
-        const boxH = Math.ceil(weightFontSize + 5);
+        const boxW = Math.ceil(metrics.width + 10);
+        const boxH = Math.ceil(weightFontSize + 6);
 
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(tx - boxW / 2, ty - boxH / 2, boxW, boxH);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = 0.75;
-        ctx.strokeRect(tx - boxW / 2, ty - boxH / 2, boxW, boxH);
+        drawRoundedRectPath(ctx, tx - boxW / 2, ty - boxH / 2, boxW, boxH, 4);
+        ctx.fillStyle = 'rgba(8, 10, 15, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
 
         ctx.fillStyle = highlighted ? '#ffffff' : w >= 0 ? '#a6d6ff' : '#ffaca6';
         ctx.fillText(text, tx, ty + 0.5);
@@ -217,33 +283,65 @@
       ctx.restore();
     }
 
-    // 4. Crisp Hollow Neuron Circles
+    // 4. Refined Smooth Vector Neuron Circles (Anti-aliased core + glass ring + outer halo)
     for (let l = 0; l < numLayers; l++) {
       const layerNodes = nodes[l];
       for (let i = 0; i < layerNodes.length; i++) {
         const node = layerNodes[i];
         const actualIdx = node.actualIndex !== undefined ? node.actualIndex : i;
-        const nx = snapCoord(node.x);
-        const ny = snapCoord(node.y);
+        const nx = Number(node.x) || 0;
+        const ny = Number(node.y) || 0;
         const isHovered = hoverNode && hoverNode.layer === l && hoverNode.index === actualIdx;
         const isPulsed = activeLayerPulse && activeLayerPulse.layer === l;
+        const ringColor = isPulsed ? activeLayerPulse.color : node.color;
+        const rimWidth = isHovered || isPulsed
+          ? Math.max(2.6, Math.min(3.4, radius * 0.24))
+          : Math.max(1.75, Math.min(2.75, radius * 0.19));
 
         ctx.save();
-        if (isHovered || isPulsed) {
-          ctx.beginPath();
-          ctx.arc(nx, ny, radius + 3, 0, Math.PI * 2);
-          ctx.strokeStyle = isPulsed ? activeLayerPulse.color : node.color;
-          ctx.globalAlpha = 0.28;
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
-        }
+        // Soft ambient glow halo behind node perimeter
+        ctx.beginPath();
+        ctx.arc(nx, ny, radius + (isHovered || isPulsed ? 4.2 : 1.6), 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(ringColor, isHovered || isPulsed ? 0.2 : 0.08);
+        ctx.fill();
 
+        // Smooth dark translucent interior fills cleanly so edges terminate at the circle boundary
+        if (typeof ctx.createRadialGradient === 'function') {
+          const coreGrad = ctx.createRadialGradient(
+            nx - radius * 0.25,
+            ny - radius * 0.28,
+            Math.max(1, radius * 0.12),
+            nx,
+            ny,
+            radius
+          );
+          coreGrad.addColorStop(0, hexToRgba(node.color, 0.22));
+          coreGrad.addColorStop(0.55, '#0b0d14');
+          coreGrad.addColorStop(1, '#06070b');
+          ctx.fillStyle = coreGrad;
+        } else {
+          ctx.fillStyle = '#090b12';
+        }
+        ctx.beginPath();
+        ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.25), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Precision outer anti-aliased circle stroke
         ctx.beginPath();
         ctx.arc(nx, ny, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = node.color;
+        ctx.strokeStyle = ringColor;
         ctx.globalAlpha = 1;
-        ctx.lineWidth = isHovered || isPulsed ? 3.0 : Math.min(2.4, Math.max(1.3, radius * 0.24));
+        ctx.lineWidth = rimWidth;
         ctx.stroke();
+
+        // Subtle inner highlight arc for smooth studio finish
+        if (radius >= 8) {
+          ctx.beginPath();
+          ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.72), -Math.PI * 0.8, -Math.PI * 0.2);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
         ctx.restore();
 
         if (showWeightsBias && l > 0 && radius >= 8 && biases && biases[l - 1]) {
@@ -255,7 +353,7 @@
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
           ctx.fillStyle = '#d1d1d6';
-          ctx.fillText(biasText, nx, Math.round(ny + radius + (radius < 13 ? 3 : 5)));
+          ctx.fillText(biasText, nx, Math.round(ny + radius + (radius < 13 ? 4 : 6)));
           ctx.restore();
         }
       }

@@ -41,7 +41,14 @@
   let accessToken = '';
   let tokenExpiresAt = 0;
   let currentUser = null;
-  let driveQuota = { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
+  let driveQuota = {
+    limitBytes: 0,
+    usageBytes: 0,
+    usageInDriveBytes: 0,
+    usageInTrashBytes: 0,
+    freeBytes: 0,
+    updatedAt: null,
+  };
   let activeClientId = '';
   let activeApiKey = '';
   let appFolderName = 'NeuralPlatform_DB';
@@ -431,6 +438,34 @@
     return currentUser ? { ...currentUser } : null;
   }
 
+  function emptyQuotaState() {
+    return {
+      limitBytes: 0,
+      usageBytes: 0,
+      usageInDriveBytes: 0,
+      usageInTrashBytes: 0,
+      freeBytes: 0,
+      updatedAt: null,
+    };
+  }
+
+  function updateDriveQuotaFromAbout(about) {
+    const sq = about?.storageQuota || {};
+    const limitBytes = Number(sq.limit) || 0;
+    const usageInDriveBytes = Number(sq.usageInDrive) || 0;
+    const usageInTrashBytes = Number(sq.usageInDriveTrash) || 0;
+    const usageBytes = Number(sq.usage) || usageInDriveBytes + usageInTrashBytes;
+    driveQuota = {
+      limitBytes,
+      usageBytes,
+      usageInDriveBytes,
+      usageInTrashBytes,
+      freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
+      updatedAt: new Date().toISOString(),
+    };
+    return getDriveQuota();
+  }
+
   function getDriveQuota() {
     return { ...driveQuota };
   }
@@ -439,7 +474,7 @@
     accessToken = '';
     tokenExpiresAt = 0;
     currentUser = null;
-    driveQuota = { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
+    driveQuota = emptyQuotaState();
     folderIds.root = null;
     folderIds.projects = null;
     folderIds.datasets = null;
@@ -536,7 +571,7 @@
     return res.text();
   }
 
-  async function driveAboutGet(fields = 'storageQuota,user') {
+  async function driveAboutGet(fields = 'storageQuota(limit,usage,usageInDrive,usageInDriveTrash),user') {
     if (useGapiDrive()) {
       try {
         const resp = await globalScope.gapi.client.drive.about.get({ fields });
@@ -872,7 +907,7 @@
     }
 
     try {
-      const about = await driveAboutGet('storageQuota,user');
+      const about = await driveAboutGet('storageQuota(limit,usage,usageInDrive,usageInDriveTrash),user');
 
       currentUser = {
         email: about?.user?.emailAddress || 'google-drive-user',
@@ -881,14 +916,7 @@
         sub: '',
       };
 
-      const sq = about?.storageQuota || {};
-      const limitBytes = Number(sq.limit) || 0;
-      const usageBytes = Number(sq.usage) || 0;
-      driveQuota = {
-        limitBytes,
-        usageBytes,
-        freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
-      };
+      updateDriveQuotaFromAbout(about);
 
       await ensureFolderTree();
       await purgeLegacyLocalStorage();
@@ -1005,15 +1033,8 @@
     }
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
-      const about = await driveAboutGet('storageQuota,user');
-      const sq = about?.storageQuota || {};
-      const limitBytes = Number(sq.limit) || 0;
-      const usageBytes = Number(sq.usage) || 0;
-      driveQuota = {
-        limitBytes,
-        usageBytes,
-        freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
-      };
+      const about = await driveAboutGet('storageQuota(limit,usage,usageInDrive,usageInDriveTrash),user');
+      updateDriveQuotaFromAbout(about);
       const pingPayload = {
         pingMessage: customMsg,
         clientTimestamp: new Date().toISOString(),
@@ -1050,16 +1071,11 @@
 
   async function refreshDriveQuota() {
     if (!accessToken) return getDriveQuota();
-    const about = await driveAboutGet('storageQuota');
-    const sq = about?.storageQuota || {};
-    const limitBytes = Number(sq.limit) || 0;
-    const usageBytes = Number(sq.usage) || 0;
-    driveQuota = {
-      limitBytes,
-      usageBytes,
-      freeBytes: limitBytes > 0 ? Math.max(0, limitBytes - usageBytes) : 0,
-    };
-    return getDriveQuota();
+    const about = await driveAboutGet('storageQuota(limit,usage,usageInDrive,usageInDriveTrash),user');
+    if (about?.user?.emailAddress && currentUser) {
+      currentUser.email = about.user.emailAddress;
+    }
+    return updateDriveQuotaFromAbout(about);
   }
 
   /**

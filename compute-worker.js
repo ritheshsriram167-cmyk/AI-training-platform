@@ -355,6 +355,24 @@ self.onmessage = function (e) {
       return;
     }
 
+    if (task === 'cpu_stress_shard') {
+      const iters = Math.max(10000, Math.min(2000000, Number(payload?.iterations) || 220000));
+      let acc = Number(payload?.seed) || 0.37;
+      for (let i = 1; i <= iters; i++) {
+        acc = Math.sin(acc + i * 0.00013) * Math.cos(acc * 0.71) + 0.5001;
+      }
+      self.postMessage({
+        id,
+        ok: true,
+        result: {
+          workerId: payload?.workerId ?? 0,
+          ops: iters * 4,
+          ok: Number.isFinite(acc),
+        },
+      });
+      return;
+    }
+
     self.postMessage({ id, ok: false, error: `Unknown worker task: ${task}` });
   } catch (err) {
     self.postMessage({ id, ok: false, error: err?.message || String(err) });
