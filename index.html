@@ -100,63 +100,11 @@
     </div>
 
     <main id="workspace">
-      <!-- Left ChatGPT-Style Project Creation & Management Sidebar -->
-      <aside id="left-sidebar" aria-label="Projects Sidebar" aria-hidden="false">
+      <!-- Left Multi-System OS & Hardware Workspace Sidebar -->
+      <aside id="left-sidebar" aria-label="System Specs and Multi-System Controls" aria-hidden="false">
         <div class="left-sidebar-inner">
-          <div class="create-project-actions">
-            <button id="new-project-btn" type="button" class="chatgpt-new-btn">+ New Project</button>
-            <button id="new-chatbot-btn" type="button" class="chatgpt-chatbot-btn">+ Token Chatbot</button>
-          </div>
-          <div class="section-label">Projects</div>
-          <div id="projects-list" class="projects-list" aria-label="Project list"></div>
-
-          <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard (Collapsible) -->
-          <section id="drive-storage-dashboard" class="sidebar-card env-scanner-panel specs-accordion" aria-label="Google Drive Storage and Ping Dashboard">
-            <div class="compute-head specs-accordion-head">
-              <button
-                id="toggle-drive-dash-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="drive-dash-body"
-              >
-                <span id="drive-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">Google Drive Storage</span>
-              </button>
-              <div class="env-head-actions">
-                <code id="drive-ping-badge" class="compute-pill">Local Mode</code>
-                <button id="drive-ping-btn" type="button" class="clear-btn env-rescan-btn" title="Refresh quota and ping Google Drive">Ping</button>
-              </div>
-            </div>
-            <div id="drive-dash-body" class="specs-dashboard-body">
-              <div class="storage-summary-rows">
-                <div class="storage-row">
-                  <span>Connected Drive Free</span>
-                  <strong id="env-drive-quota-val" class="stat-unlimited">Not connected</strong>
-                </div>
-                <div class="storage-row">
-                  <span>Used / Total Quota</span>
-                  <code id="drive-used-total-val">-</code>
-                </div>
-                <div class="cap-row">
-                  <div class="cap-label-line">
-                    <span id="drive-sync-policy-label">Local cache · Drive sync 10:00</span>
-                    <code id="drive-pending-val">0 queued</code>
-                  </div>
-                  <div class="flow-track">
-                    <div id="drive-quota-bar" class="flow-fill flow-fill-blue" style="width: 0%"></div>
-                  </div>
-                </div>
-              </div>
-              <div class="env-head-actions">
-                <span id="drive-ping-detail" class="muted-note">Sign in with Google to view live Drive quota</span>
-                <button id="drive-dashboard-sync-btn" type="button" class="clear-btn env-rescan-btn" title="Flush local updates to Google Drive now">Sync Drive</button>
-              </div>
-            </div>
-          </section>
-
-          <!-- Single Clean System Specs & Slim Core Flow Panel (Collapsible) -->
-          <section id="env-scanner-panel" class="sidebar-card env-scanner-panel specs-accordion" aria-label="System Specs and Core Usage">
+          <!-- PINNED TOP OF SIDEBAR: Fixed System Hardware Specs Sheet (CPUs, GPUs, VRAM, RAM & Flow Bars) -->
+          <section id="env-scanner-panel" class="sidebar-card env-scanner-panel specs-accordion pinned-specs-sheet" aria-label="System Specs and Core Usage">
             <div class="compute-head specs-accordion-head">
               <button
                 id="toggle-specs-btn"
@@ -167,7 +115,7 @@
                 title="Open or close System Specs inside sidebar"
               >
                 <span id="specs-toggle-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">System Specs</span>
+                <span class="option-label">Hardware Specs Sheet</span>
               </button>
               <div class="env-head-actions">
                 <code id="env-platform-badge" class="compute-pill">Scanning...</code>
@@ -177,6 +125,11 @@
 
             <div id="specs-dashboard-body" class="specs-dashboard-body">
               <div class="specs-hw-grid">
+                <div class="spec-hw-card">
+                  <span class="spec-hw-label">CPUs &amp; Cores</span>
+                  <strong id="spec-cpu-cores-val">- Cores</strong>
+                  <span id="spec-cpu-model-sub" class="spec-hw-sub">Detecting CPU...</span>
+                </div>
                 <div class="spec-hw-card">
                   <span class="spec-hw-label">GPUs</span>
                   <strong id="spec-gpu-count-val">0 GPUs</strong>
@@ -188,18 +141,22 @@
                   <span id="spec-vram-sub" class="spec-hw-sub">- free</span>
                 </div>
                 <div class="spec-hw-card">
-                  <span class="spec-hw-label">CPUs &amp; Cores</span>
-                  <strong id="spec-cpu-cores-val">- Cores</strong>
-                  <span id="spec-cpu-model-sub" class="spec-hw-sub">Detecting CPU...</span>
-                </div>
-                <div class="spec-hw-card">
                   <span class="spec-hw-label">RAM &amp; Disk</span>
                   <strong id="spec-ram-val">- RAM</strong>
                   <span id="spec-disk-sub" class="spec-hw-sub">- free</span>
                 </div>
               </div>
 
-              <!-- Slim Flow Usage Bars: Graphic Core (with CPU Core %), CPU Compute Cores, Multi-GPU (GPU 1..N), VRAM & RAM -->
+              <!-- Per-CPU Allocation Sheet (Explicitly shows CPU 1..N roles & loads) -->
+              <div class="cpu-sheet-box" aria-label="Per-CPU Core Assignment Sheet">
+                <div class="cap-label-line">
+                  <span>CPU Allocation Sheet</span>
+                  <code id="specs-model-active-tag" class="compute-pill ok">Neural Active</code>
+                </div>
+                <div id="cpu-cores-sheet" class="cpu-cores-sheet"></div>
+              </div>
+
+              <!-- Slim Flow Usage Bars: Graphic Core, CPU Compute Cores, GPU 1..N, VRAM & RAM -->
               <div class="telemetry-bars-box" aria-label="Live Graphic Core, CPU Cores, and GPU Flow Bars">
                 <div class="cap-row">
                   <div class="cap-label-line">
@@ -239,279 +196,399 @@
                   </div>
                 </div>
               </div>
-
-              <div class="offload-toggle-box" aria-label="Offloading Options">
-                <div class="compute-head">
-                  <span class="option-label">Offloading</span>
-                  <span id="offload-mode-pill" class="compute-pill ok">We are Offloading</span>
-                </div>
-                <div class="offload-btn-group" role="group" aria-label="Choose offloading option">
-                  <button id="offload-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">Offloading ON</button>
-                  <button id="offload-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">Not Offloading</button>
-                </div>
-              </div>
             </div>
           </section>
 
-          <!-- GPU Configuration & Full-System Max Load Test Panel (Collapsible) -->
-          <section id="gpu-loadtest-panel" class="sidebar-card env-scanner-panel specs-accordion" aria-label="GPU Configuration and Load Testing">
-            <div class="compute-head specs-accordion-head">
-              <button
-                id="toggle-gpu-loadtest-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="gpu-loadtest-body"
-              >
-                <span id="gpu-loadtest-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">GPU Config &amp; Load Test</span>
-              </button>
-              <code id="gpu-backend-pill" class="compute-pill ok">GPU Ready</code>
+          <!-- Clean Segmented Deck Navigation (Prevents crowding all panels onto one stacked column) -->
+          <nav id="left-deck-tabs" class="deck-tabs" role="tablist" aria-label="System Workspace Sections">
+            <button id="tab-left-projects" type="button" class="deck-tab-btn active" role="tab" aria-selected="true" data-left-tab="projects">Projects</button>
+            <button id="tab-left-compute" type="button" class="deck-tab-btn" role="tab" aria-selected="false" data-left-tab="compute">Compute</button>
+            <button id="tab-left-systems" type="button" class="deck-tab-btn" role="tab" aria-selected="false" data-left-tab="systems">Systems</button>
+            <button id="tab-left-cloud" type="button" class="deck-tab-btn" role="tab" aria-selected="false" data-left-tab="cloud">Plugins</button>
+          </nav>
+
+          <!-- LEFT TAB 1: Projects & Active Model Summary -->
+          <div id="left-panel-projects" class="deck-panel" data-left-panel="projects">
+            <div class="create-project-actions">
+              <button id="new-project-btn" type="button" class="chatgpt-new-btn">+ New Project</button>
+              <button id="new-chatbot-btn" type="button" class="chatgpt-chatbot-btn">+ Token Chatbot</button>
             </div>
-            <div id="gpu-loadtest-body" class="specs-dashboard-body">
-              <div class="option-row">
-                <label class="option-label" for="compute-hardware-select">Compute Mode</label>
-                <select id="compute-hardware-select" class="select-input compact-select">
-                  <option value="cpu-only">CPUs Only</option>
-                  <option value="cpu-gpu-1">CPUs + 1 GPU (GPU 1)</option>
-                  <option value="cpu-gpu-all" selected>CPUs + All GPUs</option>
-                </select>
-              </div>
-              <div class="cap-label-line">
-                <span>Max Compute Load</span>
-                <code id="load-cap-pill" class="compute-pill ok">70% Smooth</code>
-              </div>
-              <div class="offload-btn-group" role="group" aria-label="Select maximum compute load percentage">
-                <button id="load-cap-70-btn" type="button" class="offload-opt-btn active" aria-pressed="true">70% Load (Smooth)</button>
-                <button id="load-cap-100-btn" type="button" class="offload-opt-btn" aria-pressed="false">100% Max Push</button>
-              </div>
-              <div class="offload-btn-group" role="group" aria-label="Enable or disable GPU compute">
-                <button id="gpu-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">GPU Enabled</button>
-                <button id="gpu-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">GPU Disabled</button>
-              </div>
-              <div class="option-row">
-                <label class="option-label" for="gpu-target-select">Target GPU(s)</label>
-                <select id="gpu-target-select" class="select-input compact-select">
-                  <option value="all" selected>All GPUs (Multi-GPU)</option>
-                </select>
-              </div>
+            <div class="section-label">Projects</div>
+            <div id="projects-list" class="projects-list" aria-label="Project list"></div>
 
-              <div class="loadtest-targets-row" aria-label="Subsystems to stress test">
-                <label class="loadtest-chk"><input id="loadtest-gpu-chk" type="checkbox" checked /><span>GPUs</span></label>
-                <label class="loadtest-chk"><input id="loadtest-gfx-chk" type="checkbox" checked /><span>Graphic</span></label>
-                <label class="loadtest-chk"><input id="loadtest-cpu-chk" type="checkbox" checked /><span>CPU Cores</span></label>
-              </div>
-
-              <div class="loadtest-controls-row">
-                <select id="loadtest-duration-select" class="select-input compact-select" aria-label="Load test duration">
-                  <option value="0" selected>Continuous Until Stop</option>
-                  <option value="5000">5s Max Stress</option>
-                  <option value="10000">10s Max Stress</option>
-                </select>
-                <button id="loadtest-start-btn" type="button" class="loadtest-btn">Start Load Test</button>
-              </div>
-
-              <div id="loadtest-results-box" class="loadtest-results-box">
-                <div class="cap-label-line">
-                  <span>System Health</span>
-                  <code id="loadtest-summary-pill" class="compute-pill">IDLE</code>
-                </div>
-                <div class="loadtest-diag-row"><span>GPUs</span><code id="loadtest-gpu-status">Ready</code></div>
-                <div class="loadtest-diag-row"><span>Graphic Core</span><code id="loadtest-gfx-status">Ready</code></div>
-                <div class="loadtest-diag-row"><span>CPU Cores</span><code id="loadtest-cpu-status">Ready</code></div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Model Size, Cost & Bit Precision Panel (Neural Network Projects Only, Collapsible) -->
-          <section id="project-size-panel" class="project-size-panel sidebar-card nn-only specs-accordion" aria-label="Model Size and Storage">
-            <div class="size-panel-head specs-accordion-head">
-              <button
-                id="toggle-model-size-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="false"
-                aria-controls="model-size-body"
-              >
-                <span id="model-size-chevron" class="specs-chevron" aria-hidden="true">▸</span>
-                <span class="section-label">Model Size &amp; Precision</span>
-              </button>
-              <span id="size-cost-badge" class="cost-badge" hidden></span>
-            </div>
-
-            <div id="model-size-body" class="specs-dashboard-body" hidden>
-
-            <div class="size-metrics-grid">
-              <div class="size-stat">
-                <span class="size-stat-label">Neurons</span>
-                <strong id="size-neurons-val">0</strong>
-              </div>
-              <div class="size-stat">
-                <span class="size-stat-label">Biases</span>
-                <strong id="size-biases-val">0</strong>
-              </div>
-              <div class="size-stat">
-                <span class="size-stat-label">Weights</span>
-                <strong id="size-weights-val">0</strong>
-              </div>
-            </div>
-
-            <div id="size-cost-note" class="size-cost-note">Current model baseline</div>
-
-            <div class="option-row">
-              <label class="option-label" for="precision-bits-select">Storage Precision (Bits / Decimals)</label>
-              <select id="precision-bits-select" class="select-input compact-select">
-                <option value="8">8-bit (2 decimals)</option>
-                <option value="16" selected>16-bit (4 decimals)</option>
-                <option value="32">32-bit (6 decimals)</option>
-                <option value="64">64-bit (Full decimals)</option>
-              </select>
-            </div>
-
-            <div class="storage-summary-rows">
-              <div class="storage-row">
-                <span>Total Parameters</span>
-                <code id="size-total-params-val">0 params</code>
-              </div>
-              <div class="storage-row">
-                <span>Parameters Size (MB)</span>
-                <code id="size-raw-val">0.00 MB</code>
-              </div>
-              <div class="storage-row">
-                <span>Download File Size (MB)</span>
-                <code id="size-download-val">0.00 MB</code>
-              </div>
-              <div class="storage-row">
-                <span>Context Window</span>
-                <code id="nn-context-window-val">3 In → 2 Out · 0 Tokens</code>
-              </div>
-              <div class="cap-row">
-                <div class="cap-label-line">
-                  <span>Model Limit (Unlimited MB)</span>
-                  <code id="size-cap-text">0.00 MB / Unlimited MB</code>
-                </div>
-                <div class="progress-track">
-                  <div id="size-cap-bar" class="progress-fill" style="width: 0%"></div>
-                </div>
-              </div>
-            </div>
-            <div id="size-limit-alert" class="limit-alert" hidden></div>
-
-            <div class="tiers-block">
-              <div class="option-label">Storage per Precision Increase</div>
-              <div id="precision-tiers-list" class="tiers-list"></div>
-            </div>
-
-            <div class="worker-sync-block" aria-label="Training Progress and Segment Tuner">
-              <div class="compute-head">
-                <span class="option-label">Worker Progress</span>
-                <code id="compute-total-badge" class="compute-pill">-</code>
-              </div>
-              <div id="worker-cores-grid" class="worker-cores-grid" aria-label="Worker Core Lanes"></div>
-              <div class="cap-row">
-                <div class="cap-label-line">
-                  <span>Synced Completion</span>
-                  <code id="compute-sync-pct">0%</code>
-                </div>
-                <div class="flow-track">
-                  <div id="compute-sync-bar" class="flow-fill flow-fill-blue" style="width: 0%"></div>
-                </div>
-              </div>
-              <div id="compute-live-status" class="muted-note">Separated threads ready</div>
-              <div class="segment-dashboard-row">
+            <!-- Model Size, Cost & Bit Precision Panel (Neural Network Projects Only, Collapsible) -->
+            <section id="project-size-panel" class="project-size-panel sidebar-card nn-only specs-accordion" aria-label="Model Size and Storage">
+              <div class="size-panel-head specs-accordion-head">
                 <button
-                  id="auto-adjust-segment-btn"
+                  id="toggle-model-size-btn"
                   type="button"
-                  class="segment-adjust-btn"
-                  title="Inspect weights &amp; accuracy, auto-adjust hidden segment, and train epoch-by-epoch"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="model-size-body"
                 >
-                  Auto-Adjust Segment
+                  <span id="model-size-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="section-label">Model Size &amp; Precision</span>
                 </button>
-                <span id="segment-health-badge" class="segment-badge" hidden>Balanced</span>
+                <span id="size-cost-badge" class="cost-badge" hidden></span>
               </div>
-              <div id="segment-adjust-note" class="muted-note">
-                Weights &amp; accuracy segment tuner ready
-              </div>
-            </div>
-            </div>
-          </section>
 
-          <!-- Token-Based Chatbot Dashboard (No Neural Network UI, Collapsible) -->
-          <section id="chatbot-dashboard-panel" class="project-size-panel chatbot-only specs-accordion" aria-label="Token Chatbot Dashboard">
-            <div class="size-panel-head specs-accordion-head">
-              <button
-                id="toggle-cb-dash-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="cb-dash-body"
-              >
-                <span id="cb-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="section-label">Token Engine Stats</span>
-              </button>
-              <span id="cb-acc-badge" class="segment-badge good">0% Acc</span>
-            </div>
+              <div id="model-size-body" class="specs-dashboard-body">
+                <div class="size-metrics-grid">
+                  <div class="size-stat">
+                    <span class="size-stat-label">Neurons</span>
+                    <strong id="size-neurons-val">0</strong>
+                  </div>
+                  <div class="size-stat">
+                    <span class="size-stat-label">Biases</span>
+                    <strong id="size-biases-val">0</strong>
+                  </div>
+                  <div class="size-stat">
+                    <span class="size-stat-label">Weights</span>
+                    <strong id="size-weights-val">0</strong>
+                  </div>
+                </div>
 
-            <div id="cb-dash-body" class="specs-dashboard-body">
+                <div id="size-cost-note" class="size-cost-note">Current model baseline</div>
 
-            <div class="size-metrics-grid">
-              <div class="size-stat">
-                <span class="size-stat-label">Words</span>
-                <strong id="cb-vocab-val">0</strong>
-              </div>
-              <div class="size-stat">
-                <span class="size-stat-label">Segments</span>
-                <strong id="cb-segments-val">0</strong>
-              </div>
-              <div class="size-stat">
-                <span class="size-stat-label">Penalties</span>
-                <strong id="cb-penalties-val">0</strong>
-              </div>
-            </div>
+                <div class="option-row">
+                  <label class="option-label" for="precision-bits-select">Storage Precision (Bits / Decimals)</label>
+                  <select id="precision-bits-select" class="select-input compact-select">
+                    <option value="8">8-bit (2 decimals)</option>
+                    <option value="16" selected>16-bit (4 decimals)</option>
+                    <option value="32">32-bit (6 decimals)</option>
+                    <option value="64">64-bit (Full decimals)</option>
+                  </select>
+                </div>
 
-            <div class="storage-summary-rows">
-              <div class="storage-row">
-                <span>Context Window</span>
-                <code id="cb-context-window-val">5 words (1→5 Cycles)</code>
+                <div class="storage-summary-rows">
+                  <div class="storage-row">
+                    <span>Total Parameters</span>
+                    <code id="size-total-params-val">0 params</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Parameters Size (MB)</span>
+                    <code id="size-raw-val">0.00 MB</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Download File Size (MB)</span>
+                    <code id="size-download-val">0.00 MB</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Context Window</span>
+                    <code id="nn-context-window-val">3 In → 2 Out · 0 Tokens</code>
+                  </div>
+                  <div class="cap-row">
+                    <div class="cap-label-line">
+                      <span>Model Limit (Unlimited MB)</span>
+                      <code id="size-cap-text">0.00 MB / Unlimited MB</code>
+                    </div>
+                    <div class="progress-track">
+                      <div id="size-cap-bar" class="progress-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
+                </div>
+                <div id="size-limit-alert" class="limit-alert" hidden></div>
+
+                <div class="tiers-block">
+                  <div class="option-label">Storage per Precision Increase</div>
+                  <div id="precision-tiers-list" class="tiers-list"></div>
+                </div>
+
+                <div class="worker-sync-block" aria-label="Training Progress and Segment Tuner">
+                  <div class="compute-head">
+                    <span class="option-label">Worker Progress</span>
+                    <code id="compute-total-badge" class="compute-pill">-</code>
+                  </div>
+                  <div id="worker-cores-grid" class="worker-cores-grid" aria-label="Worker Core Lanes"></div>
+                  <div class="cap-row">
+                    <div class="cap-label-line">
+                      <span>Synced Completion</span>
+                      <code id="compute-sync-pct">0%</code>
+                    </div>
+                    <div class="flow-track">
+                      <div id="compute-sync-bar" class="flow-fill flow-fill-blue" style="width: 0%"></div>
+                    </div>
+                  </div>
+                  <div id="compute-live-status" class="muted-note">Separated threads ready</div>
+                  <div class="segment-dashboard-row">
+                    <button
+                      id="auto-adjust-segment-btn"
+                      type="button"
+                      class="segment-adjust-btn"
+                      title="Inspect weights &amp; accuracy, auto-adjust hidden segment, and train epoch-by-epoch"
+                    >
+                      Auto-Adjust Segment
+                    </button>
+                    <span id="segment-health-badge" class="segment-badge" hidden>Balanced</span>
+                  </div>
+                  <div id="segment-adjust-note" class="muted-note">
+                    Weights &amp; accuracy segment tuner ready
+                  </div>
+                </div>
               </div>
-              <div class="storage-row">
-                <span>Total Tokens</span>
-                <code id="cb-total-tokens-val">0 vocab · 0 corpus</code>
+            </section>
+
+            <!-- Token-Based Chatbot Dashboard (No Neural Network UI, Collapsible) -->
+            <section id="chatbot-dashboard-panel" class="project-size-panel chatbot-only specs-accordion" aria-label="Token Chatbot Dashboard">
+              <div class="size-panel-head specs-accordion-head">
+                <button
+                  id="toggle-cb-dash-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="cb-dash-body"
+                >
+                  <span id="cb-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="section-label">Token Engine Stats</span>
+                </button>
+                <span id="cb-acc-badge" class="segment-badge good">0% Acc</span>
               </div>
-              <div class="storage-row">
-                <span>Transitions Learned</span>
-                <code id="cb-transitions-val">0</code>
+
+              <div id="cb-dash-body" class="specs-dashboard-body">
+                <div class="size-metrics-grid">
+                  <div class="size-stat">
+                    <span class="size-stat-label">Words</span>
+                    <strong id="cb-vocab-val">0</strong>
+                  </div>
+                  <div class="size-stat">
+                    <span class="size-stat-label">Segments</span>
+                    <strong id="cb-segments-val">0</strong>
+                  </div>
+                  <div class="size-stat">
+                    <span class="size-stat-label">Penalties</span>
+                    <strong id="cb-penalties-val">0</strong>
+                  </div>
+                </div>
+
+                <div class="storage-summary-rows">
+                  <div class="storage-row">
+                    <span>Context Window</span>
+                    <code id="cb-context-window-val">5 words (1→5 Cycles)</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Total Tokens</span>
+                    <code id="cb-total-tokens-val">0 vocab · 0 corpus</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Transitions Learned</span>
+                    <code id="cb-transitions-val">0</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Checks (Hit / Total)</span>
+                    <code id="cb-checks-val">0 / 0</code>
+                  </div>
+                  <div class="storage-row">
+                    <span>Parameters Memory (MB)</span>
+                    <code id="cb-params-mb-val">0.00 MB</code>
+                  </div>
+                  <div class="cap-row">
+                    <div class="cap-label-line">
+                      <span>Chatbot Limit (Unlimited MB)</span>
+                      <code id="cb-cap-text">0.00 MB / Unlimited MB</code>
+                    </div>
+                    <div class="progress-track">
+                      <div id="cb-cap-bar" class="progress-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
+                  <div class="cap-row">
+                    <div class="cap-label-line">
+                      <span>Training Progress</span>
+                      <code id="cb-sync-pct">0%</code>
+                    </div>
+                    <div class="progress-track">
+                      <div id="cb-sync-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+                    </div>
+                  </div>
+                </div>
+                <div id="cb-live-status" class="muted-note">Ready for raw text segmentation</div>
               </div>
-              <div class="storage-row">
-                <span>Checks (Hit / Total)</span>
-                <code id="cb-checks-val">0 / 0</code>
+            </section>
+          </div>
+
+          <!-- LEFT TAB 2: Resource Allocator, Offloading, GPU Config & Load Test -->
+          <div id="left-panel-compute" class="deck-panel" data-left-panel="compute" hidden>
+            <section id="gpu-loadtest-panel" class="sidebar-card env-scanner-panel specs-accordion" aria-label="GPU Configuration and Load Testing">
+              <div class="compute-head specs-accordion-head">
+                <button
+                  id="toggle-gpu-loadtest-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="gpu-loadtest-body"
+                >
+                  <span id="gpu-loadtest-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="option-label">Resource &amp; GPU Manager</span>
+                </button>
+                <code id="gpu-backend-pill" class="compute-pill ok">GPU Ready</code>
               </div>
-              <div class="storage-row">
-                <span>Parameters Memory (MB)</span>
-                <code id="cb-params-mb-val">0.00 MB</code>
-              </div>
-              <div class="cap-row">
+              <div id="gpu-loadtest-body" class="specs-dashboard-body">
+                <div class="offload-toggle-box" aria-label="Offloading Options">
+                  <div class="compute-head">
+                    <span class="option-label">Offloading</span>
+                    <span id="offload-mode-pill" class="compute-pill ok">We are Offloading</span>
+                  </div>
+                  <div class="offload-btn-group" role="group" aria-label="Choose offloading option">
+                    <button id="offload-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">Offloading ON</button>
+                    <button id="offload-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">Not Offloading</button>
+                  </div>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="compute-hardware-select">Compute Mode</label>
+                  <select id="compute-hardware-select" class="select-input compact-select">
+                    <option value="cpu-only">CPUs Only</option>
+                    <option value="cpu-gpu-1">CPUs + 1 GPU (GPU 1)</option>
+                    <option value="cpu-gpu-all" selected>CPUs + All GPUs</option>
+                  </select>
+                </div>
                 <div class="cap-label-line">
-                  <span>Chatbot Limit (Unlimited MB)</span>
-                  <code id="cb-cap-text">0.00 MB / Unlimited MB</code>
+                  <span>Max Compute Load</span>
+                  <code id="load-cap-pill" class="compute-pill ok">70% Smooth</code>
                 </div>
-                <div class="progress-track">
-                  <div id="cb-cap-bar" class="progress-fill" style="width: 0%"></div>
+                <div class="offload-btn-group" role="group" aria-label="Select maximum compute load percentage">
+                  <button id="load-cap-70-btn" type="button" class="offload-opt-btn active" aria-pressed="true">70% Load (Smooth)</button>
+                  <button id="load-cap-100-btn" type="button" class="offload-opt-btn" aria-pressed="false">100% Max Push</button>
+                </div>
+                <div class="offload-btn-group" role="group" aria-label="Enable or disable GPU compute">
+                  <button id="gpu-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">GPU Enabled</button>
+                  <button id="gpu-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">GPU Disabled</button>
+                </div>
+                <div class="option-row">
+                  <label class="option-label" for="gpu-target-select">Target GPU(s)</label>
+                  <select id="gpu-target-select" class="select-input compact-select">
+                    <option value="all" selected>All GPUs (Multi-GPU)</option>
+                  </select>
+                </div>
+
+                <div class="loadtest-targets-row" aria-label="Subsystems to stress test">
+                  <label class="loadtest-chk"><input id="loadtest-gpu-chk" type="checkbox" checked /><span>GPUs</span></label>
+                  <label class="loadtest-chk"><input id="loadtest-gfx-chk" type="checkbox" checked /><span>Graphic</span></label>
+                  <label class="loadtest-chk"><input id="loadtest-cpu-chk" type="checkbox" checked /><span>CPU Cores</span></label>
+                </div>
+
+                <div class="loadtest-controls-row">
+                  <select id="loadtest-duration-select" class="select-input compact-select" aria-label="Load test duration">
+                    <option value="0" selected>Continuous Until Stop</option>
+                    <option value="5000">5s Max Stress</option>
+                    <option value="10000">10s Max Stress</option>
+                  </select>
+                  <button id="loadtest-start-btn" type="button" class="loadtest-btn">Start Load Test</button>
+                </div>
+
+                <div id="loadtest-results-box" class="loadtest-results-box">
+                  <div class="cap-label-line">
+                    <span>System Health</span>
+                    <code id="loadtest-summary-pill" class="compute-pill">IDLE</code>
+                  </div>
+                  <div class="loadtest-diag-row"><span>GPUs</span><code id="loadtest-gpu-status">Ready</code></div>
+                  <div class="loadtest-diag-row"><span>Graphic Core</span><code id="loadtest-gfx-status">Ready</code></div>
+                  <div class="loadtest-diag-row"><span>CPU Cores</span><code id="loadtest-cpu-status">Ready</code></div>
                 </div>
               </div>
-              <div class="cap-row">
-                <div class="cap-label-line">
-                  <span>Training Progress</span>
-                  <code id="cb-sync-pct">0%</code>
-                </div>
-                <div class="progress-track">
-                  <div id="cb-sync-bar" class="progress-fill progress-fill-blue" style="width: 0%"></div>
+            </section>
+          </div>
+
+          <!-- LEFT TAB 3: Multi-System OS Kernel & Communication Bridges -->
+          <div id="left-panel-systems" class="deck-panel" data-left-panel="systems" hidden>
+            <section id="systems-os-panel" class="sidebar-card env-scanner-panel" aria-label="Platform Subsystems and Bridges">
+              <div class="compute-head">
+                <span class="option-label">Subsystems OS</span>
+                <code id="systems-kernel-badge" class="compute-pill ok">8 Systems Active</code>
+              </div>
+              <div class="muted-note">Independent systems connected via typed bridges. Unused model engines suspend at 0% load.</div>
+              <div id="systems-list-grid" class="systems-list-grid"></div>
+            </section>
+
+            <section id="bridges-monitor-panel" class="sidebar-card env-scanner-panel" aria-label="Communication Bridges">
+              <div class="compute-head">
+                <span class="option-label">Communication Bridges</span>
+                <code id="bridges-msg-total-pill" class="compute-pill">0 msgs</code>
+              </div>
+              <div id="bridges-list-grid" class="bridges-list-grid"></div>
+              <div class="section-label">Live Bridge Traffic</div>
+              <div id="bridge-event-log" class="bridge-event-log">
+                <div class="muted-note">Bridges online and waiting for events...</div>
+              </div>
+            </section>
+          </div>
+
+          <!-- LEFT TAB 4: Cloud Storage Manager & External Plugin System -->
+          <div id="left-panel-cloud" class="deck-panel" data-left-panel="cloud" hidden>
+            <!-- Personal Google Drive Available Storage & 10-Min Local-First Sync Dashboard -->
+            <section id="drive-storage-dashboard" class="sidebar-card env-scanner-panel specs-accordion" aria-label="Google Drive Storage and Ping Dashboard">
+              <div class="compute-head specs-accordion-head">
+                <button
+                  id="toggle-drive-dash-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="drive-dash-body"
+                >
+                  <span id="drive-dash-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="option-label">Storage &amp; Cloud Sync</span>
+                </button>
+                <div class="env-head-actions">
+                  <code id="drive-ping-badge" class="compute-pill">Local Mode</code>
+                  <button id="drive-ping-btn" type="button" class="clear-btn env-rescan-btn" title="Refresh quota and ping Google Drive">Ping</button>
                 </div>
               </div>
-            </div>
-            <div id="cb-live-status" class="muted-note">Ready for raw text segmentation</div>
-            </div>
-          </section>
+              <div id="drive-dash-body" class="specs-dashboard-body">
+                <div class="storage-summary-rows">
+                  <div class="storage-row">
+                    <span>Connected Drive Free</span>
+                    <strong id="env-drive-quota-val" class="stat-unlimited">Not connected</strong>
+                  </div>
+                  <div class="storage-row">
+                    <span>Used / Total Quota</span>
+                    <code id="drive-used-total-val">-</code>
+                  </div>
+                  <div class="cap-row">
+                    <div class="cap-label-line">
+                      <span id="drive-sync-policy-label">Local cache · Drive sync 10:00</span>
+                      <code id="drive-pending-val">0 queued</code>
+                    </div>
+                    <div class="flow-track">
+                      <div id="drive-quota-bar" class="flow-fill flow-fill-blue" style="width: 0%"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="env-head-actions">
+                  <span id="drive-ping-detail" class="muted-note">Sign in with Google to view live Drive quota</span>
+                  <button id="drive-dashboard-sync-btn" type="button" class="clear-btn env-rescan-btn" title="Flush local updates to Google Drive now">Sync Drive</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- External Plugin System & Outside File Adapter -->
+            <section id="plugin-system-panel" class="sidebar-card env-scanner-panel" aria-label="Plugin System and Outside Files Bridge">
+              <div class="compute-head">
+                <span class="option-label">External Plugin System</span>
+                <code id="plugins-active-pill" class="compute-pill ok">1 Active</code>
+              </div>
+              <div id="plugins-list" class="plugins-list"></div>
+
+              <div class="plugin-io-block">
+                <div class="section-label">Outside File Adapter Bridge</div>
+                <div class="upload-row">
+                  <label class="upload-btn" for="plugin-outside-file-input">
+                    <span>Import Outside File</span>
+                    <input id="plugin-outside-file-input" type="file" accept=".tsv,.jsonl,.ndjson,.yaml,.yml,.md,.log,.txt,.csv,.json" />
+                  </label>
+                </div>
+                <div id="plugin-outside-status" class="muted-note">Supports .tsv, .jsonl, .yaml, .md, .log, .txt -&gt; active Model System</div>
+              </div>
+
+              <div class="plugin-io-block">
+                <div class="section-label">Install Custom Plugin (JSON)</div>
+                <textarea id="plugin-manifest-input" class="text-input cb-textarea" rows="2" placeholder='{"name":"My Adapter","version":"1.0.0","category":"file-importer"}'></textarea>
+                <div class="sidebar-actions">
+                  <button id="install-custom-plugin-btn" type="button" class="secondary-btn">Install Plugin</button>
+                  <button id="plugin-export-packet-btn" type="button" class="clear-btn env-rescan-btn">Export JSON</button>
+                </div>
+                <div id="plugin-install-status" class="muted-note">Ready to install plugins or export via bridge</div>
+              </div>
+            </section>
+          </div>
         </div>
       </aside>
 
@@ -583,7 +660,7 @@
         </div>
       </section>
 
-      <!-- Right Training & Testing Sidebar -->
+      <!-- Right Model Studio & Testing Workspace Sidebar (Clean Tabbed Deck) -->
       <aside id="sidebar" aria-label="Training and Testing Sidebar" aria-hidden="false">
         <div id="sidebar-inner" class="sidebar-inner">
           <div class="sidebar-top-row">
@@ -591,7 +668,7 @@
             <button id="new-model-btn" type="button" class="chatgpt-secondary-btn nn-only">New Model</button>
           </div>
 
-          <!-- Context Window, Parameter MB & Trained Status Summary (Right Sidebar Top Below Model Header, Collapsible) -->
+          <!-- Context Window, Parameter MB & Trained Status Summary -->
           <div id="right-model-stats-card" class="right-model-stats-card specs-accordion" aria-label="Trained Model Context Window and Parameter Stats">
             <div class="compute-head specs-accordion-head">
               <button
@@ -602,7 +679,7 @@
                 aria-controls="right-stats-body"
               >
                 <span id="right-stats-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">Model Context &amp; Stats</span>
+                <span class="option-label">Active Model Context</span>
               </button>
               <span id="right-model-limit-badge" class="compute-pill ok">Unlimited MB</span>
             </div>
@@ -624,394 +701,406 @@
             </div>
           </div>
 
-          <!-- Uploaded Files Library (Stored in Personal Google Drive, Collapsible) -->
-          <div id="saved-files-section" class="sidebar-section specs-accordion">
-            <div class="saved-files-head specs-accordion-head">
-              <button
-                id="toggle-saved-files-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="saved-files-body"
-              >
-                <span id="saved-files-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span id="saved-files-title" class="section-label">Drive Uploaded Files</span>
-              </button>
-              <span id="saved-files-count" class="saved-files-count">0</span>
-            </div>
-            <div id="saved-files-body" class="specs-dashboard-body">
-              <div id="saved-files-list" class="saved-files-list">
-                <div class="muted-note">No Drive datasets yet — upload below to store</div>
+          <!-- Right Deck Navigation (Cleanly separates Training, Testing/Charts, and Stored Files) -->
+          <nav id="right-deck-tabs" class="deck-tabs" role="tablist" aria-label="Model Studio Sections">
+            <button id="tab-right-train" type="button" class="deck-tab-btn active" role="tab" aria-selected="true" data-right-tab="train">Train &amp; Data</button>
+            <button id="tab-right-results" type="button" class="deck-tab-btn" role="tab" aria-selected="false" data-right-tab="results">Test &amp; Charts</button>
+            <button id="tab-right-files" type="button" class="deck-tab-btn" role="tab" aria-selected="false" data-right-tab="files">Drive Files</button>
+          </nav>
+
+          <!-- RIGHT TAB 1: Training Controls & Dataset Input (NN + Chatbot active input/train) -->
+          <div id="right-panel-train" class="deck-panel" data-right-panel="train">
+            <!-- Training Input & Start Action (Neural Network Only) -->
+            <section id="nn-train-card" class="sidebar-card nn-only specs-accordion" aria-label="Training Controls">
+              <div class="compute-head specs-accordion-head">
+                <button
+                  id="toggle-nn-train-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="nn-train-body"
+                >
+                  <span id="nn-train-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="option-label">Training Controls</span>
+                </button>
               </div>
-            </div>
-          </div>
-
-          <!-- Dataset & Input Setup (Collapsible) -->
-          <section id="nn-dataset-card" class="sidebar-card nn-only specs-accordion" aria-label="Dataset Setup">
-            <div class="compute-head specs-accordion-head">
-              <button
-                id="toggle-nn-dataset-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="nn-dataset-body"
-              >
-                <span id="nn-dataset-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">Dataset &amp; Upload</span>
-              </button>
-            </div>
-            <div id="nn-dataset-body" class="specs-dashboard-body">
-          <!-- Image Recognition & Compression Input (Shown for Image projects) -->
-          <div id="image-input-section" class="sidebar-section nn-only" hidden>
-            <label class="section-label" for="image-upload-input">Image Input / Compression (PNG / JPG)</label>
-            <div class="upload-row">
-              <label class="upload-btn" for="image-upload-input">
-                <span>Upload Image</span>
-                <input id="image-upload-input" type="file" accept="image/*" />
-              </label>
-              <canvas id="image-preview-canvas" width="44" height="44" class="image-preview-box" hidden title="Original Input Grid"></canvas>
-              <canvas id="image-reconstructed-canvas" width="44" height="44" class="image-preview-box" hidden title="Compressed Reconstruction"></canvas>
-            </div>
-            <div id="image-status" class="muted-note">Upload an image to convert pixels into input numbers</div>
-          </div>
-
-          <!-- File Upload & Token Separation -->
-          <div id="upload-section" class="sidebar-section nn-only">
-            <label class="section-label" for="file-upload-input">Upload JSON / CSV</label>
-            <div class="upload-row">
-              <label class="upload-btn" for="file-upload-input">
-                <span>Upload JSON / CSV</span>
-                <input id="file-upload-input" type="file" accept=".json,.csv,application/json,text/csv" />
-              </label>
-              <button id="clear-file-btn" type="button" class="clear-btn" hidden>Clear</button>
-            </div>
-            <div id="file-status" class="muted-note">No file loaded</div>
-
-            <div id="dataset-summary" class="dataset-summary" hidden>
-              <div class="counts-grid">
-                <div class="count-pill">
-                  <span class="count-label">Questions</span>
-                  <strong id="count-questions">0</strong>
+              <div id="nn-train-body" class="specs-dashboard-body">
+                <div class="sidebar-section nn-only">
+                  <label class="section-label" for="input-field">Input</label>
+                  <input
+                    id="input-field"
+                    class="text-input"
+                    type="text"
+                    placeholder="e.g. hi or 0.5, 0.2, 0.8"
+                    autocomplete="off"
+                  />
                 </div>
-                <div class="count-pill">
-                  <span class="count-label">Inputs</span>
-                  <strong id="count-inputs">0</strong>
+
+                <div class="sidebar-section nn-only">
+                  <label class="section-label" for="expected-output-field">Expected Output</label>
+                  <input
+                    id="expected-output-field"
+                    class="text-input"
+                    type="text"
+                    placeholder="e.g. his or 1, 0"
+                    autocomplete="off"
+                  />
                 </div>
-                <div class="count-pill">
-                  <span class="count-label">Outputs</span>
-                  <strong id="count-outputs">0</strong>
+
+                <div class="sidebar-actions nn-only">
+                  <button id="start-btn" type="button" class="primary-btn">Start</button>
+                  <button id="resume-btn" type="button" class="resume-btn" hidden>Resume</button>
+                  <button id="test-btn" type="button" class="secondary-btn">Test</button>
                 </div>
-              </div>
-              <div id="tokens-total-note" class="muted-note"></div>
-              <div id="dataset-items-list" class="dataset-items-list">
-                <div id="dataset-rolling-track" class="dataset-rolling-track"></div>
-              </div>
-            </div>
-          </div>
 
-          <!-- Testing & Validation Options (Shown after uploading JSON/CSV) -->
-          <div id="validation-options-panel" class="validation-options-panel nn-only" hidden>
-            <div class="section-label">Testing &amp; Validation Options</div>
-
-            <div class="option-row">
-              <label class="option-label" for="validation-split-select">Validation Split</label>
-              <select id="validation-split-select" class="select-input compact-select">
-                <option value="all">Train All &amp; Validate All (100%)</option>
-                <option value="split-80-20">Train 80% / Validate 20%</option>
-                <option value="manual">Train Only (Manual Test)</option>
-              </select>
-            </div>
-
-            <div class="option-row">
-              <label class="option-label" for="validation-tolerance-select">Match Tolerance</label>
-              <select id="validation-tolerance-select" class="select-input compact-select">
-                <option value="standard">Standard (0.15)</option>
-                <option value="strict">Strict (0.08)</option>
-                <option value="relaxed">Relaxed (0.22)</option>
-              </select>
-            </div>
-
-            <label class="checkbox-row">
-              <input id="auto-test-checkbox" type="checkbox" checked />
-              <span>Auto-test &amp; go to Testing Area after training</span>
-            </label>
-
-            <button id="run-validation-btn" type="button" class="secondary-btn full-width-btn">
-              Run Validation Now
-            </button>
-          </div>
-            </div>
-          </section>
-
-          <!-- Training Input & Start Action (Collapsible, Neural Network Only) -->
-          <section id="nn-train-card" class="sidebar-card nn-only specs-accordion" aria-label="Training Controls">
-            <div class="compute-head specs-accordion-head">
-              <button
-                id="toggle-nn-train-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="nn-train-body"
-              >
-                <span id="nn-train-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="option-label">Training Controls</span>
-              </button>
-            </div>
-            <div id="nn-train-body" class="specs-dashboard-body">
-          <div class="sidebar-section nn-only">
-            <label class="section-label" for="input-field">Input</label>
-            <input
-              id="input-field"
-              class="text-input"
-              type="text"
-              placeholder="e.g. hi or 0.5, 0.2, 0.8"
-              autocomplete="off"
-            />
-          </div>
-
-          <div class="sidebar-section nn-only">
-            <label class="section-label" for="expected-output-field">Expected Output</label>
-            <input
-              id="expected-output-field"
-              class="text-input"
-              type="text"
-              placeholder="e.g. his or 1, 0"
-              autocomplete="off"
-            />
-          </div>
-
-          <div class="sidebar-section nn-only">
-            <div class="section-label">Tokens &amp; Numbers</div>
-            <div id="numbers-preview" class="numbers-box">
-              <div class="num-row"><span class="num-tag">In Tok</span><code id="input-tokens-code">[]</code></div>
-              <div class="num-row"><span class="num-tag">In Num</span><code id="input-numbers-code">[0.000, 0.000, 0.000]</code></div>
-              <div class="num-row"><span class="num-tag">Out Tok</span><code id="output-tokens-code">[]</code></div>
-              <div class="num-row"><span class="num-tag">Out Num</span><code id="output-numbers-code">[0.500, 0.500]</code></div>
-            </div>
-          </div>
-
-          <div class="sidebar-actions nn-only">
-            <button id="start-btn" type="button" class="primary-btn">Start</button>
-            <button id="resume-btn" type="button" class="resume-btn" hidden>Resume</button>
-            <button id="test-btn" type="button" class="secondary-btn">Test</button>
-          </div>
-
-          <div class="weights-persist-row nn-only">
-            <span id="nn-weights-status-note" class="weights-status-note">Fresh weights · Untrained</span>
-            <button id="clear-weights-btn" type="button" class="danger-btn clear-weights-btn">
-              Clear Weights
-            </button>
-          </div>
-            </div>
-          </section>
-
-          <!-- Testing Area (Validation Results + Interactive Prediction Output, Collapsible) -->
-          <section id="testing-area" class="testing-area nn-only specs-accordion" aria-label="Testing Area">
-            <div class="testing-area-header specs-accordion-head">
-              <button
-                id="toggle-testing-area-btn"
-                type="button"
-                class="specs-toggle-trigger"
-                aria-expanded="true"
-                aria-controls="testing-area-body"
-              >
-                <span id="testing-area-chevron" class="specs-chevron" aria-hidden="true">▾</span>
-                <span class="section-label">Testing Area</span>
-              </button>
-              <span id="validation-score-badge" class="status-badge" hidden></span>
-            </div>
-            <div id="testing-area-body" class="specs-dashboard-body">
-
-            <div id="validation-results-box" class="validation-results-box" hidden>
-              <div id="validation-summary-note" class="muted-note"></div>
-              <div id="validation-results-list" class="validation-results-list"></div>
-            </div>
-
-            <div id="prediction-panel" class="prediction-box" hidden>
-              <div class="pred-header">
-                <span id="pred-mode-label" class="pred-mode">Result</span>
-                <span id="pred-status-badge" class="status-badge" hidden></span>
-              </div>
-              <div id="pred-output-text" class="pred-value"></div>
-              <div id="pred-output-vector" class="pred-vector"></div>
-            </div>
-
-            <!-- Compact Sidebar Chart Interface (Model Output & Per-Epoch Training Curve) -->
-            <div id="output-chart-panel" class="output-chart-box" hidden>
-              <div class="chart-head">
-                <div class="chart-title-wrap">
-                  <span class="pred-mode">Model Chart</span>
-                  <span id="chart-meta-badge" class="chart-meta-pill">Output</span>
-                </div>
-                <div class="chart-tabs" role="tablist" aria-label="Model chart view">
-                  <button id="chart-tab-output" type="button" class="chart-tab-btn active" role="tab" aria-selected="true">
-                    Output
+                <div class="weights-persist-row nn-only">
+                  <span id="nn-weights-status-note" class="weights-status-note">Fresh weights · Untrained</span>
+                  <button id="clear-weights-btn" type="button" class="danger-btn clear-weights-btn">
+                    Clear Weights
                   </button>
-                  <button id="chart-tab-epochs" type="button" class="chart-tab-btn" role="tab" aria-selected="false">
-                    Epochs
+                </div>
+
+                <div class="sidebar-section nn-only">
+                  <div class="section-label">Tokens &amp; Numbers</div>
+                  <div id="numbers-preview" class="numbers-box">
+                    <div class="num-row"><span class="num-tag">In Tok</span><code id="input-tokens-code">[]</code></div>
+                    <div class="num-row"><span class="num-tag">In Num</span><code id="input-numbers-code">[0.000, 0.000, 0.000]</code></div>
+                    <div class="num-row"><span class="num-tag">Out Tok</span><code id="output-tokens-code">[]</code></div>
+                    <div class="num-row"><span class="num-tag">Out Num</span><code id="output-numbers-code">[0.500, 0.500]</code></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Dataset & Input Setup (NN Only) -->
+            <section id="nn-dataset-card" class="sidebar-card nn-only specs-accordion" aria-label="Dataset Setup">
+              <div class="compute-head specs-accordion-head">
+                <button
+                  id="toggle-nn-dataset-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="nn-dataset-body"
+                >
+                  <span id="nn-dataset-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="option-label">Dataset &amp; Upload</span>
+                </button>
+              </div>
+              <div id="nn-dataset-body" class="specs-dashboard-body">
+                <div id="image-input-section" class="sidebar-section nn-only" hidden>
+                  <label class="section-label" for="image-upload-input">Image Input / Compression (PNG / JPG)</label>
+                  <div class="upload-row">
+                    <label class="upload-btn" for="image-upload-input">
+                      <span>Upload Image</span>
+                      <input id="image-upload-input" type="file" accept="image/*" />
+                    </label>
+                    <canvas id="image-preview-canvas" width="44" height="44" class="image-preview-box" hidden title="Original Input Grid"></canvas>
+                    <canvas id="image-reconstructed-canvas" width="44" height="44" class="image-preview-box" hidden title="Compressed Reconstruction"></canvas>
+                  </div>
+                  <div id="image-status" class="muted-note">Upload an image to convert pixels into input numbers</div>
+                </div>
+
+                <div id="upload-section" class="sidebar-section nn-only">
+                  <label class="section-label" for="file-upload-input">Upload JSON / CSV</label>
+                  <div class="upload-row">
+                    <label class="upload-btn" for="file-upload-input">
+                      <span>Upload JSON / CSV</span>
+                      <input id="file-upload-input" type="file" accept=".json,.csv,application/json,text/csv" />
+                    </label>
+                    <button id="clear-file-btn" type="button" class="clear-btn" hidden>Clear</button>
+                  </div>
+                  <div id="file-status" class="muted-note">No file loaded</div>
+
+                  <div id="dataset-summary" class="dataset-summary" hidden>
+                    <div class="counts-grid">
+                      <div class="count-pill">
+                        <span class="count-label">Questions</span>
+                        <strong id="count-questions">0</strong>
+                      </div>
+                      <div class="count-pill">
+                        <span class="count-label">Inputs</span>
+                        <strong id="count-inputs">0</strong>
+                      </div>
+                      <div class="count-pill">
+                        <span class="count-label">Outputs</span>
+                        <strong id="count-outputs">0</strong>
+                      </div>
+                    </div>
+                    <div id="tokens-total-note" class="muted-note"></div>
+                    <div id="dataset-items-list" class="dataset-items-list">
+                      <div id="dataset-rolling-track" class="dataset-rolling-track"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="validation-options-panel" class="validation-options-panel nn-only" hidden>
+                  <div class="section-label">Testing &amp; Validation Options</div>
+
+                  <div class="option-row">
+                    <label class="option-label" for="validation-split-select">Validation Split</label>
+                    <select id="validation-split-select" class="select-input compact-select">
+                      <option value="all">Train All &amp; Validate All (100%)</option>
+                      <option value="split-80-20">Train 80% / Validate 20%</option>
+                      <option value="manual">Train Only (Manual Test)</option>
+                    </select>
+                  </div>
+
+                  <div class="option-row">
+                    <label class="option-label" for="validation-tolerance-select">Match Tolerance</label>
+                    <select id="validation-tolerance-select" class="select-input compact-select">
+                      <option value="standard">Standard (0.15)</option>
+                      <option value="strict">Strict (0.08)</option>
+                      <option value="relaxed">Relaxed (0.22)</option>
+                    </select>
+                  </div>
+
+                  <label class="checkbox-row">
+                    <input id="auto-test-checkbox" type="checkbox" checked />
+                    <span>Auto-test &amp; go to Testing Area after training</span>
+                  </label>
+
+                  <button id="run-validation-btn" type="button" class="secondary-btn full-width-btn">
+                    Run Validation Now
                   </button>
                 </div>
               </div>
-              <canvas id="sidebar-output-chart" width="262" height="148" class="sidebar-chart-canvas"></canvas>
-              <div id="chart-footer-legend" class="chart-footer-legend"></div>
-            </div>
-            </div>
-          </section>
+            </section>
 
-          <!-- Dedicated Token-Based Chatbot Sidebar (Raw Text, Segmentation, Penalty Training & Me/Chat) -->
-          <div id="chatbot-sidebar-panel" class="chatbot-sidebar-panel chatbot-only">
-            <div class="sidebar-section">
-              <label class="section-label" for="cb-file-upload-input">Upload Raw Text / Large Corpus</label>
-              <div class="upload-row">
-                <label class="upload-btn" for="cb-file-upload-input">
-                  <span>Upload TXT / JSON / CSV</span>
-                  <input id="cb-file-upload-input" type="file" accept=".txt,.md,.json,.csv,.log,text/plain,application/json,text/csv" />
-                </label>
-                <button id="cb-clear-file-btn" type="button" class="clear-btn" hidden>Clear</button>
-              </div>
-              <div id="cb-file-status" class="muted-note">No raw text loaded</div>
-            </div>
-
-            <div class="sidebar-section">
-              <label class="section-label" for="cb-raw-text-input">Or Paste Raw Training Text</label>
-              <textarea
-                id="cb-raw-text-input"
-                class="text-input cb-textarea"
-                rows="3"
-                placeholder="Paste raw sentences, stories, or conversations to divide into segments..."
-              ></textarea>
-              <button id="cb-apply-text-btn" type="button" class="secondary-btn full-width-btn">
-                Divide Text into Segments
-              </button>
-            </div>
-
-            <div id="cb-segments-summary" class="dataset-summary" hidden>
-              <div class="counts-grid">
-                <div class="count-pill">
-                  <span class="count-label">Segments</span>
-                  <strong id="cb-count-segments">0</strong>
+            <!-- Token-Based Chatbot Studio (Cleanly structured under Train & Chat tab) -->
+            <div id="chatbot-sidebar-panel" class="chatbot-sidebar-panel chatbot-only">
+              <div class="sidebar-section">
+                <label class="section-label" for="cb-file-upload-input">Upload Raw Text / Large Corpus</label>
+                <div class="upload-row">
+                  <label class="upload-btn" for="cb-file-upload-input">
+                    <span>Upload TXT / JSON / CSV</span>
+                    <input id="cb-file-upload-input" type="file" accept=".txt,.md,.json,.csv,.log,text/plain,application/json,text/csv" />
+                  </label>
+                  <button id="cb-clear-file-btn" type="button" class="clear-btn" hidden>Clear</button>
                 </div>
-                <div class="count-pill">
-                  <span class="count-label">Words</span>
-                  <strong id="cb-count-words">0</strong>
+                <div id="cb-file-status" class="muted-note">No raw text loaded</div>
+              </div>
+
+              <div class="sidebar-section">
+                <label class="section-label" for="cb-raw-text-input">Or Paste Raw Training Text</label>
+                <textarea
+                  id="cb-raw-text-input"
+                  class="text-input cb-textarea"
+                  rows="3"
+                  placeholder="Paste raw sentences, stories, or conversations to divide into segments..."
+                ></textarea>
+                <button id="cb-apply-text-btn" type="button" class="secondary-btn full-width-btn">
+                  Divide Text into Segments
+                </button>
+              </div>
+
+              <div id="cb-segments-summary" class="dataset-summary" hidden>
+                <div class="counts-grid">
+                  <div class="count-pill">
+                    <span class="count-label">Segments</span>
+                    <strong id="cb-count-segments">0</strong>
+                  </div>
+                  <div class="count-pill">
+                    <span class="count-label">Words</span>
+                    <strong id="cb-count-words">0</strong>
+                  </div>
+                  <div class="count-pill">
+                    <span class="count-label">Accuracy</span>
+                    <strong id="cb-count-acc">0%</strong>
+                  </div>
                 </div>
-                <div class="count-pill">
-                  <span class="count-label">Accuracy</span>
-                  <strong id="cb-count-acc">0%</strong>
+                <div id="cb-tokens-note" class="muted-note"></div>
+                <div id="cb-segments-list" class="dataset-items-list">
+                  <div id="cb-segments-track" class="dataset-rolling-track"></div>
                 </div>
               </div>
-              <div id="cb-tokens-note" class="muted-note"></div>
-              <div id="cb-segments-list" class="dataset-items-list">
-                <div id="cb-segments-track" class="dataset-rolling-track"></div>
+
+              <div class="validation-options-panel">
+                <div class="section-label">Segmentation &amp; Penalty Options</div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-segment-mode-select">Divide Text By</label>
+                  <select id="cb-segment-mode-select" class="select-input compact-select">
+                    <option value="sentences">Sentences &amp; Lines</option>
+                    <option value="window-8">Word Window (8 words)</option>
+                    <option value="window-14">Word Window (14 words)</option>
+                  </select>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-context-order-select">N-Gram Cycle Mode</label>
+                  <select id="cb-context-order-select" class="select-input compact-select">
+                    <option value="1">1-Gram (Unigram · 1 Word)</option>
+                    <option value="2">Bigram (2 Words + Below)</option>
+                    <option value="3">Trigram (3 Words + Below)</option>
+                    <option value="4">4-Gram (4 Words + Below)</option>
+                    <option value="5">5-Gram (5 Words + Below · Cap)</option>
+                    <option value="all5" selected>All-On 5-Gram (Cycles 1→5 · Best)</option>
+                  </select>
+                </div>
+
+                <div class="option-row">
+                  <label class="checkbox-row" title="First cycle predicts 1 word, then 2, 3, 4, up to 5 words sequentially">
+                    <input id="cb-progressive-cycles-checkbox" type="checkbox" checked />
+                    <span>Progressive Cycles (1→N Below)</span>
+                  </label>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-penalty-rule-select">Penalty Rule</label>
+                  <select id="cb-penalty-rule-select" class="select-input compact-select">
+                    <option value="standard" selected>Standard (+2 / -2)</option>
+                    <option value="strict">Strict (+3 / -4)</option>
+                    <option value="gentle">Gentle (+1.5 / -1)</option>
+                  </select>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-epochs-select">Training Passes</label>
+                  <select id="cb-epochs-select" class="select-input compact-select">
+                    <option value="1">1 Pass</option>
+                    <option value="2" selected>2 Passes (Better Accuracy)</option>
+                    <option value="3">3 Passes</option>
+                  </select>
+                </div>
               </div>
-            </div>
 
-            <div class="validation-options-panel">
-              <div class="section-label">Segmentation &amp; Penalty Options</div>
-
-              <div class="option-row">
-                <label class="option-label" for="cb-segment-mode-select">Divide Text By</label>
-                <select id="cb-segment-mode-select" class="select-input compact-select">
-                  <option value="sentences">Sentences &amp; Lines</option>
-                  <option value="window-8">Word Window (8 words)</option>
-                  <option value="window-14">Word Window (14 words)</option>
-                </select>
-              </div>
-
-              <div class="option-row">
-                <label class="option-label" for="cb-context-order-select">N-Gram Cycle Mode</label>
-                <select id="cb-context-order-select" class="select-input compact-select">
-                  <option value="1">1-Gram (Unigram · 1 Word)</option>
-                  <option value="2">Bigram (2 Words + Below)</option>
-                  <option value="3">Trigram (3 Words + Below)</option>
-                  <option value="4">4-Gram (4 Words + Below)</option>
-                  <option value="5">5-Gram (5 Words + Below · Cap)</option>
-                  <option value="all5" selected>All-On 5-Gram (Cycles 1→5 · Best)</option>
-                </select>
-              </div>
-
-              <div class="option-row">
-                <label class="checkbox-row" title="First cycle predicts 1 word, then 2, 3, 4, up to 5 words sequentially">
-                  <input id="cb-progressive-cycles-checkbox" type="checkbox" checked />
-                  <span>Progressive Cycles (1→N Below)</span>
-                </label>
-              </div>
-
-              <div class="option-row">
-                <label class="option-label" for="cb-penalty-rule-select">Penalty Rule</label>
-                <select id="cb-penalty-rule-select" class="select-input compact-select">
-                  <option value="standard" selected>Standard (+2 / -2)</option>
-                  <option value="strict">Strict (+3 / -4)</option>
-                  <option value="gentle">Gentle (+1.5 / -1)</option>
-                </select>
-              </div>
-
-              <div class="option-row">
-                <label class="option-label" for="cb-epochs-select">Training Passes</label>
-                <select id="cb-epochs-select" class="select-input compact-select">
-                  <option value="1">1 Pass</option>
-                  <option value="2" selected>2 Passes (Better Accuracy)</option>
-                  <option value="3">3 Passes</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="sidebar-actions">
-              <button id="cb-train-btn" type="button" class="primary-btn">Start Training</button>
-              <button id="cb-resume-btn" type="button" class="resume-btn" hidden>Resume</button>
-            </div>
-
-            <div class="weights-persist-row">
-              <span id="cb-weights-status-note" class="weights-status-note">Fresh token model · Untrained</span>
-              <button id="cb-clear-weights-btn" type="button" class="danger-btn clear-weights-btn">
-                Clear Weights
-              </button>
-            </div>
-
-            <div id="cb-trained-summary-box" class="prediction-box" hidden>
-              <div class="pred-header">
-                <span class="pred-mode">Model Window &amp; Tokens</span>
-                <span id="cb-summary-window-badge" class="status-badge correct">5-Word Window</span>
-              </div>
-              <div id="cb-trained-summary-main" class="pred-value"></div>
-              <div id="cb-trained-summary-details" class="pred-vector"></div>
-            </div>
-
-            <div class="sidebar-section">
-              <label class="section-label" for="cb-chat-input">Me (Input Sentence)</label>
-              <input
-                id="cb-chat-input"
-                class="text-input"
-                type="text"
-                placeholder="e.g. hi how are"
-                autocomplete="off"
-              />
               <div class="sidebar-actions">
-                <button id="cb-predict-btn" type="button" class="secondary-btn">Next Word</button>
-                <button id="cb-reply-btn" type="button" class="primary-btn">Chat Reply</button>
+                <button id="cb-train-btn" type="button" class="primary-btn">Start Training</button>
+                <button id="cb-resume-btn" type="button" class="resume-btn" hidden>Resume</button>
               </div>
-            </div>
 
-            <div id="cb-pred-box" class="prediction-box" hidden>
-              <div class="pred-header">
-                <span id="cb-pred-mode" class="pred-mode">Next Word</span>
-                <span id="cb-pred-badge" class="status-badge" hidden></span>
+              <div class="weights-persist-row">
+                <span id="cb-weights-status-note" class="weights-status-note">Fresh token model · Untrained</span>
+                <button id="cb-clear-weights-btn" type="button" class="danger-btn clear-weights-btn">
+                  Clear Weights
+                </button>
               </div>
-              <div id="cb-pred-text" class="pred-value"></div>
-              <div id="cb-pred-candidates" class="pred-vector"></div>
-            </div>
 
-            <div class="sidebar-section">
-              <label class="section-label" for="cb-correct-input">Wrong Prediction? Teach Right Word</label>
-              <div class="upload-row">
+              <div class="sidebar-section">
+                <label class="section-label" for="cb-chat-input">Me (Input Sentence)</label>
                 <input
-                  id="cb-correct-input"
+                  id="cb-chat-input"
                   class="text-input"
                   type="text"
-                  placeholder="Right next word (e.g. you)"
+                  placeholder="e.g. hi how are"
                   autocomplete="off"
                 />
-                <button id="cb-penalize-btn" type="button" class="danger-btn cb-pen-btn">Penalize &amp; Fix</button>
+                <div class="sidebar-actions">
+                  <button id="cb-predict-btn" type="button" class="secondary-btn">Next Word</button>
+                  <button id="cb-reply-btn" type="button" class="primary-btn">Chat Reply</button>
+                </div>
+              </div>
+
+              <div id="cb-pred-box" class="prediction-box" hidden>
+                <div class="pred-header">
+                  <span id="cb-pred-mode" class="pred-mode">Next Word</span>
+                  <span id="cb-pred-badge" class="status-badge" hidden></span>
+                </div>
+                <div id="cb-pred-text" class="pred-value"></div>
+                <div id="cb-pred-candidates" class="pred-vector"></div>
+              </div>
+
+              <div class="sidebar-section">
+                <label class="section-label" for="cb-correct-input">Wrong Prediction? Teach Right Word</label>
+                <div class="upload-row">
+                  <input
+                    id="cb-correct-input"
+                    class="text-input"
+                    type="text"
+                    placeholder="Right next word (e.g. you)"
+                    autocomplete="off"
+                  />
+                  <button id="cb-penalize-btn" type="button" class="danger-btn cb-pen-btn">Penalize &amp; Fix</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT TAB 2: Testing Area, Charts & Prediction Details -->
+          <div id="right-panel-results" class="deck-panel" data-right-panel="results" hidden>
+            <section id="testing-area" class="testing-area nn-only specs-accordion" aria-label="Testing Area">
+              <div class="testing-area-header specs-accordion-head">
+                <button
+                  id="toggle-testing-area-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="testing-area-body"
+                >
+                  <span id="testing-area-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span class="section-label">Testing Area</span>
+                </button>
+                <span id="validation-score-badge" class="status-badge" hidden></span>
+              </div>
+              <div id="testing-area-body" class="specs-dashboard-body">
+                <div id="validation-results-box" class="validation-results-box" hidden>
+                  <div id="validation-summary-note" class="muted-note"></div>
+                  <div id="validation-results-list" class="validation-results-list"></div>
+                </div>
+
+                <div id="prediction-panel" class="prediction-box" hidden>
+                  <div class="pred-header">
+                    <span id="pred-mode-label" class="pred-mode">Result</span>
+                    <span id="pred-status-badge" class="status-badge" hidden></span>
+                  </div>
+                  <div id="pred-output-text" class="pred-value"></div>
+                  <div id="pred-output-vector" class="pred-vector"></div>
+                </div>
+
+                <div id="output-chart-panel" class="output-chart-box" hidden>
+                  <div class="chart-head">
+                    <div class="chart-title-wrap">
+                      <span class="pred-mode">Model Chart</span>
+                      <span id="chart-meta-badge" class="chart-meta-pill">Output</span>
+                    </div>
+                    <div class="chart-tabs" role="tablist" aria-label="Model chart view">
+                      <button id="chart-tab-output" type="button" class="chart-tab-btn active" role="tab" aria-selected="true">
+                        Output
+                      </button>
+                      <button id="chart-tab-epochs" type="button" class="chart-tab-btn" role="tab" aria-selected="false">
+                        Epochs
+                      </button>
+                    </div>
+                  </div>
+                  <canvas id="sidebar-output-chart" width="262" height="148" class="sidebar-chart-canvas"></canvas>
+                  <div id="chart-footer-legend" class="chart-footer-legend"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Chatbot Inspection & Summary Card (Shown under Test & Charts when in Token Chatbot mode) -->
+            <div id="chatbot-results-pane" class="chatbot-sidebar-panel chatbot-only">
+              <div id="cb-trained-summary-box" class="prediction-box" hidden>
+                <div class="pred-header">
+                  <span class="pred-mode">Model Window &amp; Tokens</span>
+                  <span id="cb-summary-window-badge" class="status-badge correct">5-Word Window</span>
+                </div>
+                <div id="cb-trained-summary-main" class="pred-value"></div>
+                <div id="cb-trained-summary-details" class="pred-vector"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT TAB 3: Drive Uploaded Files Library -->
+          <div id="right-panel-files" class="deck-panel" data-right-panel="files" hidden>
+            <div id="saved-files-section" class="sidebar-section specs-accordion">
+              <div class="saved-files-head specs-accordion-head">
+                <button
+                  id="toggle-saved-files-btn"
+                  type="button"
+                  class="specs-toggle-trigger"
+                  aria-expanded="true"
+                  aria-controls="saved-files-body"
+                >
+                  <span id="saved-files-chevron" class="specs-chevron" aria-hidden="true">▾</span>
+                  <span id="saved-files-title" class="section-label">Drive Uploaded Files</span>
+                </button>
+                <span id="saved-files-count" class="saved-files-count">0</span>
+              </div>
+              <div id="saved-files-body" class="specs-dashboard-body">
+                <div id="saved-files-list" class="saved-files-list">
+                  <div class="muted-note">No Drive datasets yet — upload in Train &amp; Data to store</div>
+                </div>
               </div>
             </div>
           </div>
@@ -1195,6 +1284,13 @@
   </div>
 
   <script src="gdrive-config.js"></script>
+  <script src="systems/bridge.js"></script>
+  <script src="systems/resource-system.js"></script>
+  <script src="systems/graphics-system.js"></script>
+  <script src="systems/process-system.js"></script>
+  <script src="systems/storage-system.js"></script>
+  <script src="systems/model-systems.js"></script>
+  <script src="systems/plugin-system.js"></script>
   <script src="nn.js"></script>
   <script src="chatbot.js"></script>
   <script src="renderer.js"></script>

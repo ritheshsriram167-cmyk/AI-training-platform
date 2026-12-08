@@ -186,12 +186,12 @@ body {
 .field-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
+  gap: 4px;
+  padding: 3px 6px;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
   flex-shrink: 0;
   transition: border-color 160ms ease;
@@ -232,8 +232,8 @@ body {
 }
 
 .field-chip input[type="number"] {
-  width: 44px;
-  padding: 2px 4px;
+  width: 38px;
+  padding: 2px 3px;
   background-color: var(--bg-black);
   color: var(--text-primary);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -433,19 +433,19 @@ body {
 }
 
 body.left-sidebar-open #left-sidebar {
-  width: 266px;
+  width: 300px;
   opacity: 1;
   pointer-events: auto;
   border-right-color: var(--border);
 }
 
 .left-sidebar-inner {
-  width: 266px;
+  width: 300px;
   height: 100%;
-  padding: 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow-y: auto;
 }
 
@@ -1352,19 +1352,19 @@ body:not(.mode-chatbot) .chatbot-only {
 }
 
 body.sidebar-open #sidebar {
-  width: 294px;
+  width: 316px;
   opacity: 1;
   pointer-events: auto;
   border-left-color: var(--border);
 }
 
 .sidebar-inner {
-  width: 294px;
+  width: 316px;
   height: 100%;
-  padding: 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow-y: auto;
 }
 
@@ -2969,4 +2969,241 @@ body.sidebar-open #sidebar {
 .google-connect-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* =========================================================================
+   Redesigned Pinned Top Specs Sheet, Multi-System Deck, Bridges & Plugins
+   ========================================================================= */
+.pinned-specs-sheet {
+  border-color: rgba(10, 132, 255, 0.28);
+  border-top: 2px solid rgba(10, 132, 255, 0.58);
+  background: linear-gradient(180deg, rgba(16, 22, 34, 0.96) 0%, rgba(11, 13, 19, 0.96) 100%);
+  flex-shrink: 0;
+}
+
+.cpu-sheet-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  background-color: var(--bg-black);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+}
+
+.cpu-cores-sheet {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.cpu-core-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  min-width: 0;
+}
+
+.cpu-core-chip.role-anim {
+  border-color: rgba(255, 214, 10, 0.34);
+  background-color: rgba(255, 214, 10, 0.07);
+}
+
+.cpu-core-chip.role-offload {
+  border-color: rgba(191, 90, 242, 0.34);
+  background-color: rgba(191, 90, 242, 0.07);
+}
+
+.cpu-core-chip.role-compute {
+  border-color: rgba(10, 132, 255, 0.36);
+  background-color: rgba(10, 132, 255, 0.08);
+}
+
+.cpu-core-chip.is-idle {
+  opacity: 0.56;
+}
+
+.cpu-core-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cpu-core-role {
+  font-size: 8.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.deck-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background-color: var(--bg-black);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.deck-tab-btn {
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: center;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.deck-tab-btn:hover {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.deck-tab-btn.active {
+  background-color: rgba(10, 132, 255, 0.18);
+  border-color: rgba(10, 132, 255, 0.45);
+  color: #ffffff;
+}
+
+.deck-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.deck-panel[hidden] {
+  display: none !important;
+}
+
+.systems-list-grid,
+.bridges-list-grid,
+.plugins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.system-card,
+.bridge-row,
+.plugin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  background-color: var(--bg-black);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+}
+
+.system-card-head,
+.bridge-row-head,
+.plugin-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.system-card-name,
+.bridge-row-name,
+.plugin-card-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.system-state-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-muted);
+}
+
+.system-state-pill.state-active {
+  color: var(--ok-green);
+  border-color: rgba(48, 209, 88, 0.48);
+  background-color: rgba(48, 209, 88, 0.14);
+}
+
+.system-state-pill.state-suspended {
+  color: #ffd60a;
+  border-color: rgba(255, 214, 10, 0.35);
+  background-color: rgba(255, 214, 10, 0.09);
+}
+
+.system-state-pill.state-standby {
+  color: var(--blue-ring);
+  border-color: rgba(10, 132, 255, 0.42);
+  background-color: rgba(10, 132, 255, 0.12);
+}
+
+.system-state-pill.state-stress {
+  color: var(--err-red);
+  border-color: rgba(255, 69, 58, 0.48);
+  background-color: rgba(255, 69, 58, 0.14);
+}
+
+.system-card-summary,
+.bridge-row-meta,
+.plugin-card-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.bridge-event-log {
+  max-height: 120px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+  background-color: var(--bg-black);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+}
+
+.bridge-log-line {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plugin-io-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.plugin-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }

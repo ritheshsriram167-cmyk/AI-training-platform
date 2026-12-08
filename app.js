@@ -191,6 +191,26 @@
   const toggleSpecsBtn = document.getElementById('toggle-specs-btn');
   const specsToggleChevron = document.getElementById('specs-toggle-chevron');
   const specsDashboardBody = document.getElementById('specs-dashboard-body');
+  const cpuCoresSheetEl = document.getElementById('cpu-cores-sheet');
+  const specsModelActiveTag = document.getElementById('specs-model-active-tag');
+  const leftDeckTabBtns = Array.from(document.querySelectorAll('#left-deck-tabs [data-left-tab]'));
+  const leftDeckPanels = Array.from(document.querySelectorAll('[data-left-panel]'));
+  const rightDeckTabBtns = Array.from(document.querySelectorAll('#right-deck-tabs [data-right-tab]'));
+  const rightDeckPanels = Array.from(document.querySelectorAll('[data-right-panel]'));
+  const tabRightFilesBtn = document.getElementById('tab-right-files');
+  const systemsKernelBadge = document.getElementById('systems-kernel-badge');
+  const systemsListGrid = document.getElementById('systems-list-grid');
+  const bridgesMsgTotalPill = document.getElementById('bridges-msg-total-pill');
+  const bridgesListGrid = document.getElementById('bridges-list-grid');
+  const bridgeEventLogEl = document.getElementById('bridge-event-log');
+  const pluginsActivePill = document.getElementById('plugins-active-pill');
+  const pluginsListEl = document.getElementById('plugins-list');
+  const pluginOutsideFileInput = document.getElementById('plugin-outside-file-input');
+  const pluginOutsideStatusEl = document.getElementById('plugin-outside-status');
+  const pluginManifestInput = document.getElementById('plugin-manifest-input');
+  const installCustomPluginBtn = document.getElementById('install-custom-plugin-btn');
+  const pluginExportPacketBtn = document.getElementById('plugin-export-packet-btn');
+  const pluginInstallStatusEl = document.getElementById('plugin-install-status');
   const toggleDriveDashBtn = document.getElementById('toggle-drive-dash-btn');
   const driveDashChevron = document.getElementById('drive-dash-chevron');
   const driveDashBody = document.getElementById('drive-dash-body');
@@ -415,6 +435,343 @@
   const deleteTargetName = document.getElementById('delete-target-name');
   const cancelDeleteBtn = document.getElementById('cancel-delete-btn');
   const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
+
+  // =========================================================================
+  // Modular Multi-System OS Kernel & Communication Bridges
+  // =========================================================================
+  const { CommunicationBridge, MainSystemKernel } =
+    (typeof window !== 'undefined' && window.PlatformBridgeOS) || {
+      CommunicationBridge: class { constructor() {} emit() {} request() {} registerSubsystem() {} subscribeMonitor() {} getBridgeSnapshot() { return { channelCount: 0, totalMessages: 0, channels: [], recentEvents: [] }; } },
+      MainSystemKernel: class { constructor(b) { this.bridge = b; this.activeModelSystemId = 'neural-model'; } registerSubsystem() {} subscribe() { return () => {}; } switchActiveModelMode() {} notifyChange() {} getSnapshot() { return { subsystems: [], bridge: { channelCount: 0, totalMessages: 0, channels: [], recentEvents: [] } }; } },
+    };
+  const { ResourceManagementSystem } =
+    (typeof window !== 'undefined' && window.ResourceManagementSystemModule) || {
+      ResourceManagementSystem: class { constructor() { this.id = 'resource'; } updateEnvironment() {} setLoadCap() {} setHardwareMode() {} getCpuCoreSheet() { return []; } getStatus() { return { id: 'resource', state: 'ACTIVE', summary: '' }; } },
+    };
+  const { GraphicsProcessingSystem } =
+    (typeof window !== 'undefined' && window.GraphicsProcessingSystemModule) || {
+      GraphicsProcessingSystem: class { constructor() { this.id = 'graphics'; } configure() {} setAnimationState() {} getStatus() { return { id: 'graphics', state: 'ACTIVE', summary: '' }; } },
+    };
+  const { ProcessPerformanceSystem } =
+    (typeof window !== 'undefined' && window.ProcessPerformanceSystemModule) || {
+      ProcessPerformanceSystem: class { constructor() { this.id = 'process'; } reportProcessState() {} getStatus() { return { id: 'process', state: 'STANDBY', summary: '' }; } },
+    };
+  const { StorageManagementSystem } =
+    (typeof window !== 'undefined' && window.StorageManagementSystemModule) || {
+      StorageManagementSystem: class { constructor() { this.id = 'storage'; } updateMetrics() {} getStatus() { return { id: 'storage', state: 'ACTIVE', summary: '' }; } },
+    };
+  const { NeuralModelSystem, TokenModelSystem } =
+    (typeof window !== 'undefined' && window.ModelSystemsModule) || {
+      NeuralModelSystem: class { constructor() { this.id = 'neural-model'; this.active = true; } activate() { this.active = true; } suspend() { this.active = false; } updateModelMeta() {} getStatus() { return { id: 'neural-model', state: 'ACTIVE', summary: '' }; } },
+      TokenModelSystem: class { constructor() { this.id = 'token-model'; this.active = false; } activate() { this.active = true; } suspend() { this.active = false; } updateModelMeta() {} getStatus() { return { id: 'token-model', state: 'SUSPENDED', summary: '' }; } },
+    };
+  const { ExternalPluginSystem } =
+    (typeof window !== 'undefined' && window.ExternalPluginSystemModule) || {
+      ExternalPluginSystem: class { constructor() { this.id = 'plugin'; } listPlugins() { return []; } applyTextTransforms(v) { return v; } processOutsideFile() { return { ok: false, pairs: [], rawText: '' }; } installPlugin() { return { ok: false }; } togglePlugin() {} uninstallPlugin() {} getStatus() { return { id: 'plugin', state: 'STANDBY', summary: '' }; } },
+    };
+
+  const bridgeOS = new CommunicationBridge();
+  const kernelOS = new MainSystemKernel(bridgeOS);
+  const resourceSys = new ResourceManagementSystem();
+  const graphicsSys = new GraphicsProcessingSystem();
+  const processSys = new ProcessPerformanceSystem();
+  const storageSys = new StorageManagementSystem(DB);
+  const nnModelSys = new NeuralModelSystem();
+  const tokenModelSys = new TokenModelSystem();
+  const pluginSys = new ExternalPluginSystem();
+
+  kernelOS.registerSubsystem(resourceSys);
+  kernelOS.registerSubsystem(graphicsSys);
+  kernelOS.registerSubsystem(processSys);
+  kernelOS.registerSubsystem(storageSys);
+  kernelOS.registerSubsystem(nnModelSys);
+  kernelOS.registerSubsystem(tokenModelSys);
+  kernelOS.registerSubsystem(pluginSys);
+
+  let activeLeftTab = 'projects';
+  let activeRightTab = 'train';
+
+  function setLeftTab(tabName) {
+    activeLeftTab = tabName || 'projects';
+    for (const btn of leftDeckTabBtns) {
+      const match = btn.dataset.leftTab === activeLeftTab;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', String(match));
+    }
+    for (const panel of leftDeckPanels) {
+      panel.hidden = panel.dataset.leftPanel !== activeLeftTab;
+    }
+    if (activeLeftTab === 'systems') {
+      renderSystemsAndBridgesUI();
+    } else if (activeLeftTab === 'cloud') {
+      renderDriveStorageDashboardUI();
+      renderPluginsPanelUI();
+    }
+  }
+
+  function setRightTab(tabName) {
+    activeRightTab = tabName || 'train';
+    for (const btn of rightDeckTabBtns) {
+      const match = btn.dataset.rightTab === activeRightTab;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', String(match));
+    }
+    for (const panel of rightDeckPanels) {
+      panel.hidden = panel.dataset.rightPanel !== activeRightTab;
+    }
+    if (activeRightTab === 'results') {
+      const proj = typeof getActiveProject === 'function' ? getActiveProject() : null;
+      if (proj && typeof renderSidebarOutputChart === 'function') {
+        renderSidebarOutputChart(proj);
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.PlatformOS = {
+      kernel: kernelOS,
+      bridge: bridgeOS,
+      resource: resourceSys,
+      graphics: graphicsSys,
+      process: processSys,
+      storage: storageSys,
+      neuralModel: nnModelSys,
+      tokenModel: tokenModelSys,
+      plugins: pluginSys,
+      setLeftTab,
+      setRightTab,
+    };
+  }
+
+  let lastSyncedModelMode = '';
+  function syncActiveModelSystem(proj) {
+    const isToken = Boolean(proj && proj.projectType === 'chatbot');
+    const mode = isToken ? 'chatbot' : 'neural';
+    if (mode !== lastSyncedModelMode) {
+      lastSyncedModelMode = mode;
+      kernelOS.switchActiveModelMode(mode);
+      if (isToken && GPUEngine?.clearTrainingKernelState && !GPUEngine.getSnapshot().loadTest?.running) {
+        GPUEngine.clearTrainingKernelState();
+      }
+    }
+    if (specsModelActiveTag) {
+      specsModelActiveTag.textContent = isToken ? 'Token Active · NN 0%' : 'Neural Active · Token 0%';
+      specsModelActiveTag.className = 'compute-pill ok';
+    }
+    if (proj) {
+      if (isToken) {
+        tokenModelSys.updateModelMeta({
+          projectName: proj.name,
+          vocabCount: proj.chatbotModel?.vocabCount || 0,
+          segmentsCount: proj.chatbotSegments?.length || 0,
+          trainingState: proj.trainingStatus || 'idle',
+        });
+      } else if (proj.network) {
+        const totParams =
+          proj.network.weights.reduce((s, m) => s + m.length * (m[0]?.length || 0), 0) +
+          proj.network.biases.reduce((s, v) => s + v.length, 0);
+        nnModelSys.updateModelMeta({
+          projectName: proj.name,
+          architecture: proj.network.layerSizes.join('-'),
+          paramCount: totParams,
+          trainingState: proj.trainingStatus || 'idle',
+        });
+      }
+    }
+  }
+
+  function renderCpuCoresSheet(cpuTrainPct = 0, gfxPct = 0) {
+    if (!cpuCoresSheetEl) return;
+    const rows = resourceSys.getCpuCoreSheet(cpuTrainPct, gfxPct);
+    if (cpuCoresSheetEl.children.length !== rows.length) {
+      cpuCoresSheetEl.innerHTML = '';
+      for (const r of rows) {
+        const chip = document.createElement('div');
+        chip.className = 'cpu-core-chip';
+        const top = document.createElement('div');
+        top.className = 'cpu-core-top';
+        const lbl = document.createElement('span');
+        const val = document.createElement('span');
+        top.appendChild(lbl);
+        top.appendChild(val);
+        const roleEl = document.createElement('span');
+        roleEl.className = 'cpu-core-role';
+        chip.appendChild(top);
+        chip.appendChild(roleEl);
+        cpuCoresSheetEl.appendChild(chip);
+      }
+    }
+    rows.forEach((r, idx) => {
+      const chip = cpuCoresSheetEl.children[idx];
+      if (!chip) return;
+      const roleCls = r.role.includes('Anim')
+        ? 'role-anim'
+        : r.role.includes('Offload')
+          ? 'role-offload'
+          : 'role-compute';
+      chip.className = `cpu-core-chip ${roleCls}${r.active ? '' : ' is-idle'}`;
+      const top = chip.children[0];
+      const roleEl = chip.children[1];
+      if (top) {
+        top.children[0].textContent = r.label;
+        top.children[1].textContent = r.active ? `${r.pct}%` : '0%';
+      }
+      if (roleEl) {
+        roleEl.textContent = r.active ? r.role : 'Idle';
+      }
+    });
+  }
+
+  function renderSystemsAndBridgesUI() {
+    if (!systemsListGrid && !bridgesListGrid) return;
+    const snap = kernelOS.getSnapshot();
+    const subs = snap.subsystems || [];
+    const activeCount = subs.filter((s) => s.state !== 'SUSPENDED').length;
+
+    if (systemsKernelBadge) {
+      systemsKernelBadge.textContent = `${activeCount}/${subs.length} Active · Kernel OK`;
+    }
+    if (systemsListGrid) {
+      systemsListGrid.innerHTML = '';
+      for (const s of subs) {
+        const card = document.createElement('div');
+        card.className = 'system-card';
+        const head = document.createElement('div');
+        head.className = 'system-card-head';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'system-card-name';
+        nameEl.textContent = s.name || s.id;
+        const badgeEl = document.createElement('span');
+        const stLower = String(s.state || 'ACTIVE').toLowerCase();
+        badgeEl.className = `system-state-pill state-${stLower === 'suspended' ? 'suspended' : stLower === 'standby' ? 'standby' : stLower === 'stress' ? 'stress' : 'active'}`;
+        badgeEl.textContent = s.state || 'ACTIVE';
+        head.appendChild(nameEl);
+        head.appendChild(badgeEl);
+
+        const sumEl = document.createElement('div');
+        sumEl.className = 'system-card-summary';
+        sumEl.textContent = `${s.role ? `${s.role} · ` : ''}${s.summary || 'Ready'}`;
+
+        card.appendChild(head);
+        card.appendChild(sumEl);
+        systemsListGrid.appendChild(card);
+      }
+    }
+
+    const br = snap.bridge || { totalMessages: 0, channels: [], recentEvents: [] };
+    if (bridgesMsgTotalPill) {
+      bridgesMsgTotalPill.textContent = `${br.totalMessages || 0} msgs`;
+    }
+    if (bridgesListGrid) {
+      bridgesListGrid.innerHTML = '';
+      for (const ch of br.channels || []) {
+        const row = document.createElement('div');
+        row.className = 'bridge-row';
+        const head = document.createElement('div');
+        head.className = 'bridge-row-head';
+        const nm = document.createElement('span');
+        nm.className = 'bridge-row-name';
+        nm.textContent = ch.name;
+        const cnt = document.createElement('code');
+        cnt.className = 'compute-pill';
+        cnt.textContent = `${ch.messages} pkts`;
+        head.appendChild(nm);
+        head.appendChild(cnt);
+        const meta = document.createElement('div');
+        meta.className = 'bridge-row-meta';
+        meta.textContent = `Last: ${ch.lastAction || 'idle'} (${ch.lastFrom} -> ${ch.lastTo})`;
+        row.appendChild(head);
+        row.appendChild(meta);
+        bridgesListGrid.appendChild(row);
+      }
+    }
+    if (bridgeEventLogEl) {
+      const evs = br.recentEvents || [];
+      if (evs.length === 0) {
+        bridgeEventLogEl.innerHTML = '<div class="muted-note">Bridges online and ready</div>';
+      } else {
+        bridgeEventLogEl.innerHTML = '';
+        for (const ev of evs.slice(0, 8)) {
+          const ln = document.createElement('div');
+          ln.className = 'bridge-log-line';
+          ln.textContent = `[${ev.channel}] ${ev.from} -> ${ev.to}: ${ev.summary}`;
+          ln.title = ln.textContent;
+          bridgeEventLogEl.appendChild(ln);
+        }
+      }
+    }
+  }
+
+  function scheduleSystemsPanelRefresh() {
+    if (activeLeftTab !== 'systems') return;
+    if (scheduleSystemsPanelRefresh._timer) return;
+    scheduleSystemsPanelRefresh._timer = setTimeout(() => {
+      scheduleSystemsPanelRefresh._timer = 0;
+      if (activeLeftTab === 'systems') renderSystemsAndBridgesUI();
+    }, 180);
+  }
+
+  function renderPluginsPanelUI() {
+    if (!pluginsListEl) return;
+    const list = pluginSys.listPlugins();
+    const enabledCount = list.filter((p) => p.installed && p.enabled).length;
+    if (pluginsActivePill) {
+      pluginsActivePill.textContent = `${enabledCount} Active`;
+      pluginsActivePill.className = `compute-pill ${enabledCount > 0 ? 'ok' : ''}`;
+    }
+    pluginsListEl.innerHTML = '';
+    for (const p of list) {
+      const card = document.createElement('div');
+      card.className = 'plugin-card';
+
+      const head = document.createElement('div');
+      head.className = 'plugin-card-head';
+      const title = document.createElement('span');
+      title.className = 'plugin-card-name';
+      title.textContent = `${p.name} (v${p.version})`;
+      const st = document.createElement('span');
+      st.className = `system-state-pill ${p.installed && p.enabled ? 'state-active' : p.installed ? 'state-standby' : 'state-suspended'}`;
+      st.textContent = p.installed && p.enabled ? 'ACTIVE' : p.installed ? 'INSTALLED' : 'AVAILABLE';
+      head.appendChild(title);
+      head.appendChild(st);
+
+      const desc = document.createElement('div');
+      desc.className = 'plugin-card-desc';
+      desc.textContent = p.description;
+
+      const actions = document.createElement('div');
+      actions.className = 'plugin-actions-row';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'clear-btn env-rescan-btn';
+      toggleBtn.textContent = !p.installed ? 'Install' : p.enabled ? 'Disable' : 'Enable';
+      toggleBtn.addEventListener('click', () => {
+        if (!p.installed) pluginSys.installPlugin(p.id);
+        else pluginSys.togglePlugin(p.id);
+        renderPluginsPanelUI();
+        scheduleSystemsPanelRefresh();
+      });
+      actions.appendChild(toggleBtn);
+
+      if (p.installed && !p.builtin) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'danger-btn drive-mini-btn';
+        rmBtn.textContent = 'Uninstall';
+        rmBtn.addEventListener('click', () => {
+          pluginSys.uninstallPlugin(p.id);
+          renderPluginsPanelUI();
+          scheduleSystemsPanelRefresh();
+        });
+        actions.appendChild(rmBtn);
+      }
+
+      card.appendChild(head);
+      card.appendChild(desc);
+      card.appendChild(actions);
+      pluginsListEl.appendChild(card);
+    }
+  }
 
   // =========================================================================
   // Dedicated Background Compute Pool (Separated from 60fps Animation Thread)
@@ -1248,11 +1605,13 @@
     const normalized = Number(capPct) >= 95 ? 100 : 70;
     state.computeLoadCapPct = normalized;
     computePool.setLoadCapPct(normalized);
+    resourceSys.setLoadCap(normalized);
     if (GPUEngine?.configure) {
       GPUEngine.configure({ loadCapPct: normalized });
     }
     renderGpuConfigAndLoadTestUI();
     scheduleTelemetryRefresh();
+    scheduleSystemsPanelRefresh();
   }
 
   function renderGpuConfigAndLoadTestUI(snap = null) {
@@ -1485,6 +1844,26 @@
     );
     const cpuLabelText = `${cpuTrainPct}% · ${a.trainingCores}W/${totalCores}C (${activeCap}% Cap)${lt.running && gpuMetrics.cpuOpsPerSec ? ` · ${(gpuMetrics.cpuOpsPerSec / 1e6).toFixed(1)}M ops` : ''}`;
 
+    // Sync Modular Systems OS & Top CPU Cores Sheet
+    resourceSys.updateEnvironment(a);
+    resourceSys.setLoadCap(activeCap);
+    resourceSys.setHardwareMode(gpuConfig.hardwareMode || 'cpu-gpu-all', a.gpuCount || 0);
+    graphicsSys.configure({
+      dedicatedThread: animEngine.isDedicatedThread,
+      isCloud: Boolean(a.isCloud),
+      loadTestActive: Boolean(lt.running && lt.targets?.gfx),
+      fps: Number(gpuMetrics.gfxFps) || 32,
+    });
+    graphicsSys.setAnimationState(state.anim?.type || (lt.running ? 'load_test' : 'idle'));
+    processSys.reportProcessState({
+      activeProcess: lt.running ? 'gpu_loadtest' : (state.anim?.type || 'idle'),
+      loadCapPct: activeCap,
+      workerCount: computePool.activeWorkerCount,
+      busyWorkers: busy.totalBusy,
+      opsPerSec: Number(gpuMetrics.cpuOpsPerSec) || 0,
+    });
+    renderCpuCoresSheet(cpuTrainPct, gfxPct);
+
     // 3. VRAM Usage %
     let estModelBytes = 0;
     if (activeProj) {
@@ -1592,10 +1971,11 @@
           const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? Math.min(gTotal, vramUsedMB) : 0;
           const enginePct = Array.isArray(gpuMetrics.perGpuLoadPct) ? Number(gpuMetrics.perGpuLoadPct[i]) || 0 : 0;
           const isSelected = GPUEngine ? GPUEngine.isGpuTargeted(i) : true;
-          const trainFallback = isAnimActive && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 94 : 68) : 0;
+          const isNnActive = isAnimActive && !isChatbotProject(activeProj) && state.anim.type !== 'chatbot_train' && state.anim.type !== 'chatbot_test';
+          const trainFallback = isNnActive && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 94 : 68) : 0;
           const gCompPct = Math.min(100, Math.round(Math.max(Number(g.computePct) || 0, enginePct, trainFallback)));
           const vramPart = gTotal > 0 ? ` · ${gUsed}/${gTotal}MB` : '';
-          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : '';
+          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : isChatbotProject(activeProj) && !lt.running ? ' · Reclaimed (Token Mode)' : '';
           applyFlowBar(refs.cVal, refs.cFill, gCompPct, `${gCompPct}%${vramPart}${statePart}`, 'flow-fill-blue');
         }
       }
@@ -1633,6 +2013,16 @@
     const quota = DB ? DB.getDriveQuota() : { limitBytes: 0, usageBytes: 0, freeBytes: 0 };
     const ping = DB && DB.getPingStatus ? DB.getPingStatus() : { responding: false, message: 'Not connected' };
     const pendingCount = getPendingDriveUpdateCount();
+
+    storageSys.updateMetrics({
+      authed,
+      quota,
+      pendingCount,
+      savedFilesCount: state.savedFiles.length,
+    });
+    if (tabRightFilesBtn) {
+      tabRightFilesBtn.textContent = `Drive Files (${state.savedFiles.length})`;
+    }
 
     if (drivePendingVal) {
       drivePendingVal.textContent = `${pendingCount} queued`;
@@ -3267,6 +3657,7 @@
   }
 
   function scrollToTestingArea() {
+    setRightTab('results');
     requestAnimationFrame(() => {
       testingAreaEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
@@ -3563,7 +3954,8 @@
     sizeLimitAlert.hidden = true;
 
     if (!proj) {
-      document.body.classList.remove('mode-chatbot');
+      syncActiveModelSystem(proj);
+    document.body.classList.remove('mode-chatbot');
       if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Uploaded JSON Files';
       renderHiddenLayerInputs(null);
       activeProjectBadgeEl.textContent = 'No Project';
@@ -3587,6 +3979,7 @@
     }
 
     if (isChatbotProject(proj)) {
+      syncActiveModelSystem(proj);
       setHiddenLayersDrawerOpen(false);
       document.body.classList.add('mode-chatbot');
       if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Saved Text & JSON Files';
@@ -3605,6 +3998,7 @@
       return;
     }
 
+    syncActiveModelSystem(proj);
     document.body.classList.remove('mode-chatbot');
     if (savedFilesTitleEl) savedFilesTitleEl.textContent = 'Uploaded JSON Files';
 
@@ -4388,6 +4782,14 @@
 
     if (proj) {
       renderSidebarOutputChart(proj);
+    }
+    if (persist) {
+      setRightTab('results');
+      bridgeOS.emit('plugin<->model', 'neural-model', 'plugin', 'prediction_emitted', {
+        modeLabel: result.modeLabel,
+        predictedLabel: result.predictedLabel,
+        summary: `${result.modeLabel}: ${result.predictedLabel}`,
+      });
     }
   }
 
@@ -8640,6 +9042,129 @@
     driveSignoutBtn.addEventListener('click', handleGoogleSignOutClick);
   }
 
+  for (const btn of leftDeckTabBtns) {
+    btn.addEventListener('click', () => setLeftTab(btn.dataset.leftTab));
+  }
+  for (const btn of rightDeckTabBtns) {
+    btn.addEventListener('click', () => setRightTab(btn.dataset.rightTab));
+  }
+
+  if (pluginOutsideFileInput) {
+    pluginOutsideFileInput.addEventListener('change', (e) => {
+      const proj = getActiveProject();
+      const file = e.target.files && e.target.files[0];
+      if (!file || !proj) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const content = String(reader.result || '');
+          const isToken = isChatbotProject(proj);
+          const out = pluginSys.processOutsideFile(file.name, content, isToken ? 'chatbot' : 'neural');
+          if (isToken) {
+            await segmentAndAttachRawTextToChatbot(proj, file.name, out.rawText || content, true);
+            if (pluginOutsideStatusEl) {
+              pluginOutsideStatusEl.textContent = `Plugin routed "${file.name}" to Token System.`;
+            }
+          } else if (out.pairs.length > 0) {
+            const parsed = await computePool.runTask('parse_file', {
+              filename: `${file.name.replace(/\.[^.]+$/, '') || 'external'}.json`,
+              content: JSON.stringify(out.pairs),
+            });
+            const validSamples = parsed && Array.isArray(parsed.samples) ? parsed.samples : [];
+            if (validSamples.length === 0) {
+              if (pluginOutsideStatusEl) {
+                pluginOutsideStatusEl.textContent = `Parsed 0 trainable pairs from "${file.name}".`;
+              }
+              return;
+            }
+            const fileRecord = {
+              id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name,
+              sizeBytes: file.size || content.length,
+              uploadedAt: Date.now(),
+              samples: validSamples,
+              datasetStats: parsed,
+            };
+            state.driveDirtyFiles.add(fileRecord.id);
+            state.savedFiles.unshift(fileRecord);
+            await attachSavedFileToActiveProject(fileRecord);
+            renderDriveStorageDashboardUI();
+            if (pluginOutsideStatusEl) {
+              pluginOutsideStatusEl.textContent = `Plugin imported ${validSamples.length} pairs from "${file.name}" into Neural Model.`;
+            }
+          } else {
+            if (pluginOutsideStatusEl) {
+              pluginOutsideStatusEl.textContent = `Read "${file.name}" (${content.length} chars) — add "input -> output" lines or switch to Token Chatbot.`;
+            }
+          }
+          renderPluginsPanelUI();
+          scheduleSystemsPanelRefresh();
+        } catch (err) {
+          if (pluginOutsideStatusEl) pluginOutsideStatusEl.textContent = err?.message || 'Outside file import error';
+        } finally {
+          pluginOutsideFileInput.value = '';
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  if (installCustomPluginBtn) {
+    installCustomPluginBtn.addEventListener('click', () => {
+      const raw = pluginManifestInput ? pluginManifestInput.value.trim() : '';
+      let manifest = null;
+      if (!raw) {
+        if (pluginInstallStatusEl) pluginInstallStatusEl.textContent = 'Paste a plugin JSON manifest or name first.';
+        return;
+      }
+      try {
+        manifest = raw.startsWith('{') ? JSON.parse(raw) : { name: raw, version: '1.0.0', category: 'custom-adapter' };
+      } catch (err) {
+        if (pluginInstallStatusEl) pluginInstallStatusEl.textContent = `Invalid JSON manifest: ${err.message}`;
+        return;
+      }
+      const res = pluginSys.installPlugin(manifest);
+      if (res.ok) {
+        if (pluginManifestInput) pluginManifestInput.value = '';
+        if (pluginInstallStatusEl) pluginInstallStatusEl.textContent = `Installed plugin "${res.plugin.name}" (v${res.plugin.version}).`;
+        renderPluginsPanelUI();
+        scheduleSystemsPanelRefresh();
+      } else if (pluginInstallStatusEl) {
+        pluginInstallStatusEl.textContent = res.error || 'Plugin install failed';
+      }
+    });
+  }
+
+  if (pluginExportPacketBtn) {
+    pluginExportPacketBtn.addEventListener('click', () => {
+      const proj = getActiveProject();
+      const packet = {
+        exportedAt: new Date().toISOString(),
+        platformKernel: kernelOS.getSnapshot(),
+        project: proj ? { id: proj.id, name: proj.name, projectType: proj.projectType, lastResult: proj.lastResult || null } : null,
+        plugins: pluginSys.listPlugins(),
+      };
+      bridgeOS.emit('plugin<->storage', 'plugin', 'storage', 'external_packet_exported', {
+        summary: `Exported external JSON packet for ${proj?.name || 'platform'}`,
+      });
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        const blob = new Blob([JSON.stringify(packet, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `platform-bridge-${proj?.id || 'export'}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      if (pluginInstallStatusEl) {
+        pluginInstallStatusEl.textContent = 'Exported external system & prediction JSON packet via Plugin Bridge.';
+      }
+      scheduleSystemsPanelRefresh();
+    });
+  }
+
   // =========================================================================
   // Application Boot (Official Google Drive Quickstart GAPI/GIS Gate)
   // =========================================================================
@@ -8660,11 +9185,16 @@
     if (GPUEngine?.init) {
       await GPUEngine.init().catch(() => {});
     }
+    kernelOS.subscribe(() => scheduleSystemsPanelRefresh());
+    renderPluginsPanelUI();
+    renderSystemsAndBridgesUI();
+    syncActiveModelSystem(getActiveProject());
     await scanCloudAndBrowserEnvironment();
     renderGpuConfigAndLoadTestUI();
     setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       renderLiveTelemetryBars();
+      scheduleSystemsPanelRefresh();
     }, 500);
     setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
