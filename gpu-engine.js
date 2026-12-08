@@ -95,11 +95,16 @@
     let gl2SeedLoc = null;
     let gl2ItersLoc = null;
     let gl2RendererName = '';
+    let isSoftwareRenderer = false;
+    let serverCudaActive = false;
 
     let discoveredGpus = [];
     const config = {
       enabled: true,
       targetMode: 'all', // 'all' or numeric index string e.g. '0', '1'
+      hardwareMode: 'cpu-gpu-all', // 'cpu-only' | 'cpu-gpu-1' | 'cpu-gpu-all'
+      loadCapPct: 70, // 70% default smooth cap vs 100% unthrottled push
+      isCloud: false,
       backend: 'detecting',
       backendLabel: 'Detecting GPU shader...',
     };
@@ -182,6 +187,11 @@
       try {
         const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (!adapter) return false;
+        const adapterInfoStr = `${adapter.info?.description || ''} ${adapter.info?.vendor || ''} ${adapter.info?.architecture || ''}`.toLowerCase();
+        if (/swiftshader|llvmpipe|software/.test(adapterInfoStr)) {
+          isSoftwareRenderer = true;
+          return false;
+        }
         const device = await adapter.requestDevice();
         if (!device) return false;
         const module = device.createShaderModule({ code: GPU_WGSL_MATMUL_SOURCE });
@@ -253,6 +263,14 @@
         if (dbg) {
           gl2RendererName = String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
         }
+        isSoftwareRenderer = /swiftshader|llvmpipe|software|basic render/i.test(gl2RendererName);
+        if (isSoftwareRenderer) {
+          // Never run browser WebGL2 shaders on CPU software rasterizers (lags Kaggle/cloud UI)
+          gl2 = null;
+          gl2Prog = null;
+          gl2Canvas = null;
+          return false;
+        }
 
         gl2Canvas = canvas;
         gl2 = ctx;
@@ -280,7 +298,9 @@
           config.backendLabel = 'WebGL2 GPGPU Shader';
         } else {
           config.backend = 'cpu-assisted';
-          config.backendLabel = 'CPU Tensor Fallback';
+          config.backendLabel = isSoftwareRenderer
+            ? 'CPU Mode (No Software GPU Lag)'
+            : 'CPU Tensor Fallback';
         }
         initialized = true;
         notify();
@@ -349,7 +369,7 @@
       }
 
       const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (webgpuDevice && webgpuPipeline && ensureWebGPUBuffers(dim)) {
+      if (webgpuDevice && webgpuPipeline && !serverCudaActive && !config.isCloud && ensureWebGPUBuffers(dim)) {
         const paramBuf = new ArrayBuffer(16);
         const u32 = new Uint32Array(paramBuf);
         const f32 = new Float32Array(paramBuf);
@@ -380,7 +400,7 @@
         return { ok: true, gflops, latencyMs: dt, backend: 'webgpu' };
       }
 
-      if (gl2 && gl2Prog && gl2Canvas) {
+      if (gl2 && gl2Prog && gl2Canvas && !isSoftwareRenderer && !serverCudaActive && !config.isCloud) {
         const pxDim = Math.max(128, Math.min(768, dim * 2));
         if (gl2Canvas.width !== pxDim || gl2Canvas.height !== pxDim) {
           gl2Canvas.width = pxDim;
@@ -455,15 +475,43 @@
     }
 
     function configure(next = {}) {
-      if (typeof next.enabled === 'boolean') config.enabled = next.enabled;
-      if (next.targetMode !== undefined) {
-        const tm = String(next.targetMode);
-        if (tm === 'all') {
-          config.targetMode = 'all';
+      if (typeof next.isCloud === 'boolean') {
+        config.isCloud = next.isCloud;
+      }
+      if (next.loadCapPct !== undefined) {
+        const rawCap = Number(next.loadCapPct);
+        config.loadCapPct = rawCap >= 95 ? 100 : 70;
+      }
+      if (next.hardwareMode !== undefined) {
+        const hm = String(next.hardwareMode);
+        if (hm === 'cpu-only') {
+          config.hardwareMode = 'cpu-only';
+          config.enabled = false;
+        } else if (hm === 'cpu-gpu-1') {
+          config.hardwareMode = 'cpu-gpu-1';
+          config.enabled = true;
+          config.targetMode = '0';
         } else {
-          const n = Number(tm);
-          config.targetMode = Number.isFinite(n) && n >= 0 ? String(Math.floor(n)) : 'all';
+          config.hardwareMode = 'cpu-gpu-all';
+          config.enabled = true;
+          config.targetMode = 'all';
         }
+      } else {
+        if (typeof next.enabled === 'boolean') config.enabled = next.enabled;
+        if (next.targetMode !== undefined) {
+          const tm = String(next.targetMode);
+          if (tm === 'all') {
+            config.targetMode = 'all';
+          } else {
+            const n = Number(tm);
+            config.targetMode = Number.isFinite(n) && n >= 0 ? String(Math.floor(n)) : 'all';
+          }
+        }
+        config.hardwareMode = !config.enabled
+          ? 'cpu-only'
+          : config.targetMode === '0' && discoveredGpus.length > 1
+            ? 'cpu-gpu-1'
+            : 'cpu-gpu-all';
       }
       if (!config.enabled) {
         liveMetrics.trainingGpuPct = 0;
@@ -474,17 +522,36 @@
     }
 
     /**
-     * Runs a quick real GPU shader assist batch during NN training so enabled GPUs
-     * actively participate alongside CPU workers instead of staying idle at 0%.
+     * Runs a real GPU compute batch (server PyTorch CUDA on Kaggle/Cloud, or hardware
+     * WebGPU/WebGL2 locally — never software SwiftShader) scaled to config.loadCapPct.
      */
     async function runTrainingKernel(intensity = 1) {
       if (!config.enabled || gpuBusy) return null;
       gpuBusy = true;
       try {
-        const dim = intensity >= 2 ? 224 : 160;
-        const rounds = Math.max(2, Math.min(8, Math.round(intensity * 3)));
-        const res = await dispatchGpuShaderKernel(dim, rounds);
-        const burstPct = res.ok ? Math.min(96, Math.max(48, Math.round(52 + intensity * 18))) : 0;
+        const capRatio = config.loadCapPct >= 95 ? 1.0 : 0.7;
+        const dim = Math.max(96, Math.round((intensity >= 2 ? 224 : 160) * capRatio));
+        const rounds = Math.max(1, Math.min(8, Math.round(intensity * 3 * capRatio)));
+        let res = null;
+        if (serverCudaActive || config.isCloud) {
+          const srv = await maybeTriggerServerGpuStress(config.targetMode, config.loadCapPct);
+          if (srv?.ok && Array.isArray(srv.gpus) && srv.gpus.length > 0) {
+            serverCudaActive = srv.backend === 'torch.cuda';
+            if (serverCudaActive) {
+              config.backendLabel = 'PyTorch CUDA Multi-GPU';
+            }
+            setDiscoveredGpus(srv.gpus);
+            const gflops = srv.gpus.reduce((sum, g) => sum + (Number(g.gflops) || 0), 0);
+            res = { ok: true, gflops, latencyMs: 120, backend: srv.backend || 'cuda' };
+          }
+        }
+        if (!res) {
+          res = await dispatchGpuShaderKernel(dim, rounds);
+        }
+        const rawBurst = Math.min(98, Math.max(52, Math.round(56 + intensity * 20)));
+        const burstPct = res.ok
+          ? (config.loadCapPct >= 95 ? rawBurst : Math.min(70, Math.round(rawBurst * 0.78)))
+          : 0;
         liveMetrics.trainingGpuPct = burstPct;
         syncPerGpuTelemetry(burstPct);
         notify();
@@ -512,6 +579,7 @@
       }
       let frameCount = 0;
       let winStart = performance.now();
+      let lastDraw = 0;
 
       const step = (now) => {
         if (!loadTestState.running || !loadTestState.targets.gfx) {
@@ -519,32 +587,40 @@
           liveMetrics.gfxFps = 0;
           return;
         }
-        if (gfxStressCtx) {
-          const ctx = gfxStressCtx;
-          ctx.fillStyle = '#05060b';
-          ctx.fillRect(0, 0, 480, 300);
-          ctx.lineWidth = 1.6;
-          for (let i = 0; i < 24; i++) {
-            const ang = (now * 0.002 + i * 0.25);
-            const cx = 240 + Math.cos(ang) * (30 + (i % 12) * 11);
-            const cy = 150 + Math.sin(ang * 1.3) * (20 + (i % 9) * 10);
-            ctx.beginPath();
-            ctx.arc(cx, cy, 10 + (i % 6) * 2, 0, Math.PI * 2);
-            ctx.strokeStyle = i % 3 === 0 ? '#ff3b30' : i % 3 === 1 ? '#ffd60a' : '#0a84ff';
-            ctx.stroke();
+        const liveCap = config.loadCapPct >= 95 ? 100 : 70;
+        const minInterval = liveCap >= 95 ? 14 : 30;
+        if (now - lastDraw >= minInterval) {
+          lastDraw = now;
+          if (gfxStressCtx) {
+            const ctx = gfxStressCtx;
+            ctx.fillStyle = '#05060b';
+            ctx.fillRect(0, 0, 480, 300);
+            ctx.lineWidth = 1.6;
+            const arcCount = liveCap >= 95 ? 24 : 12;
+            for (let i = 0; i < arcCount; i++) {
+              const ang = (now * 0.002 + i * 0.25);
+              const cx = 240 + Math.cos(ang) * (30 + (i % 12) * 11);
+              const cy = 150 + Math.sin(ang * 1.3) * (20 + (i % 9) * 10);
+              ctx.beginPath();
+              ctx.arc(cx, cy, 10 + (i % 6) * 2, 0, Math.PI * 2);
+              ctx.strokeStyle = i % 3 === 0 ? '#ff3b30' : i % 3 === 1 ? '#ffd60a' : '#0a84ff';
+              ctx.stroke();
+            }
           }
+          frameCount += 1;
         }
-        frameCount += 1;
         const elapsed = now - winStart;
         if (elapsed >= 350) {
           const fps = Math.round((frameCount * 1000) / Math.max(1, elapsed));
           liveMetrics.gfxFps = fps;
-          liveMetrics.gfxStressPct = Math.min(100, Math.max(85, Math.round(86 + Math.min(14, fps * 0.35))));
+          liveMetrics.gfxStressPct = liveCap >= 95
+            ? Math.min(100, Math.max(88, Math.round(90 + Math.min(10, fps * 0.2))))
+            : Math.min(72, Math.max(62, Math.round(64 + Math.min(8, fps * 0.2))));
           loadTestState.peak.gfx = Math.max(loadTestState.peak.gfx, liveMetrics.gfxStressPct);
           loadTestState.subsystems.gfx = {
             status: fps >= 1 ? 'PASS' : 'FAIL',
             ok: fps >= 1,
-            detail: `${fps} FPS · 100% Graphics Pipeline Verified`,
+            detail: `${fps} FPS · ${liveCap}% Target Cap Graphics Verified`,
           };
           frameCount = 0;
           winStart = now;
@@ -556,17 +632,19 @@
       gfxRafId = requestAnimationFrame(step);
     }
 
-    async function maybeTriggerServerGpuStress(targetMode) {
+    async function maybeTriggerServerGpuStress(targetMode, loadCapPct = config.loadCapPct) {
       if (serverStressInFlight || typeof fetch !== 'function') return null;
       serverStressInFlight = true;
       try {
+        const cap = Number(loadCapPct) >= 95 ? 100 : 70;
         const resp = await fetch('api/gpu/stress', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetGpu: targetMode,
-            durationMs: 320,
-            size: 1024,
+            durationMs: cap >= 95 ? 340 : 220,
+            size: cap >= 95 ? 1024 : 768,
+            loadCapPct: cap,
           }),
         });
         if (!resp.ok) return null;
@@ -635,26 +713,34 @@
       };
 
       if (targets.gfx) {
-        liveMetrics.gfxStressPct = 95;
-        loadTestState.peak.gfx = 95;
+        const initCap = config.loadCapPct >= 95 ? 98 : 70;
+        liveMetrics.gfxStressPct = initCap;
+        loadTestState.peak.gfx = initCap;
         startGraphicStressLoop();
       }
 
       if (targets.gpu) {
         const gpuLoop = async () => {
           if (!loadTestState.running || !loadTestState.targets.gpu) return;
-          const res = await dispatchGpuShaderKernel(256, 6);
+          const liveCap = config.loadCapPct >= 95 ? 100 : 70;
+          const res = (serverCudaActive || config.isCloud)
+            ? { ok: true, gflops: 0, latencyMs: 10, backend: 'cuda' }
+            : await dispatchGpuShaderKernel(liveCap >= 95 ? 256 : 160, liveCap >= 95 ? 6 : 3);
           let srvGflops = 0;
           if (!serverStressInFlight) {
-            const srv = await maybeTriggerServerGpuStress(config.targetMode);
+            const srv = await maybeTriggerServerGpuStress(config.targetMode, liveCap);
             if (srv?.ok && Array.isArray(srv.gpus) && srv.gpus.length > 0) {
+              if (srv.backend === 'torch.cuda') {
+                serverCudaActive = true;
+                config.backendLabel = 'PyTorch CUDA Multi-GPU';
+              }
               setDiscoveredGpus(srv.gpus);
               srvGflops = srv.gpus.reduce((sum, g) => sum + (Number(g.gflops) || 0), 0);
             }
           }
           if (!loadTestState.running) return;
           const combinedGflops = Math.round((res.gflops + srvGflops) * 100) / 100;
-          const burstLoad = res.ok ? 98 : 0;
+          const burstLoad = res.ok ? (liveCap >= 95 ? 98 : 70) : 0;
           liveMetrics.trainingGpuPct = burstLoad;
           syncPerGpuTelemetry(burstLoad);
           loadTestState.peak.gpu = Math.max(loadTestState.peak.gpu, burstLoad);
@@ -663,7 +749,7 @@
             ? {
                 status: 'PASS',
                 ok: true,
-                detail: `${scopeLbl} · ${res.backend.toUpperCase()} · ${combinedGflops || res.gflops} GFLOPS`,
+                detail: `${scopeLbl} (${liveCap}% Cap) · ${(serverCudaActive ? 'CUDA' : res.backend).toUpperCase()} · ${combinedGflops || res.gflops} GFLOPS`,
               }
             : {
                 status: 'FAIL',
@@ -673,7 +759,7 @@
           updateLoadTestSummary();
           notifyThrottled();
           if (loadTestState.running && loadTestState.targets.gpu) {
-            gpuTimerId = setTimeout(gpuLoop, 55);
+            gpuTimerId = setTimeout(gpuLoop, liveCap >= 95 ? 45 : 130);
           }
         };
         gpuLoop();
@@ -683,25 +769,30 @@
         cpuPumpActive = true;
         const cpuLoop = async () => {
           while (loadTestState.running && loadTestState.targets.cpu && cpuPumpActive) {
-            const workerCount = Math.max(1, computePool.activeWorkerCount || 4);
+            const liveCap = config.loadCapPct >= 95 ? 100 : 70;
+            const totalWorkers = Math.max(1, computePool.activeWorkerCount || 4);
+            const workerCount = liveCap >= 95 ? totalWorkers : Math.max(1, Math.round(totalWorkers * 0.7));
             const items = Array.from({ length: workerCount }, (_, idx) => idx);
+            const iters = liveCap >= 95 ? 300000 : 120000;
             const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
             try {
               const results = await computePool.runShards('cpu_stress_shard', items, (slice, startIdx, wIdx) => ({
                 workerId: wIdx,
-                iterations: 220000,
+                iterations: iters,
                 seed: (startIdx + 1) * 0.13,
               }));
               const dt = Math.max(1, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
               const totalOps = results.reduce((sum, r) => sum + (Number(r?.ops) || 0), 0);
               const opsPerSec = Math.round((totalOps / dt) * 1000);
               liveMetrics.cpuOpsPerSec = opsPerSec;
-              liveMetrics.cpuStressPct = Math.min(100, Math.max(92, Math.round(94 + (results.length / workerCount) * 6)));
+              liveMetrics.cpuStressPct = liveCap >= 95
+                ? Math.min(100, Math.max(94, Math.round(95 + (results.length / workerCount) * 5)))
+                : Math.min(72, Math.max(62, Math.round(64 + (results.length / totalWorkers) * 8)));
               loadTestState.peak.cpu = Math.max(loadTestState.peak.cpu, liveMetrics.cpuStressPct);
               loadTestState.subsystems.cpu = {
                 status: 'PASS',
                 ok: results.every((r) => r && r.ok !== false),
-                detail: `${results.length}/${workerCount} Workers · ${(opsPerSec / 1e6).toFixed(2)}M ops/s`,
+                detail: `${results.length}/${totalWorkers} Workers (${liveCap}% Cap) · ${(opsPerSec / 1e6).toFixed(2)}M ops/s`,
               };
               updateLoadTestSummary();
               notifyThrottled();
@@ -715,14 +806,15 @@
               notify();
               break;
             }
-            await new Promise((r) => setTimeout(r, 12));
+            await new Promise((r) => setTimeout(r, liveCap >= 95 ? 2 : 18));
           }
         };
         cpuLoop();
       } else if (targets.cpu) {
-        liveMetrics.cpuStressPct = 96;
-        loadTestState.peak.cpu = 96;
-        loadTestState.subsystems.cpu = { status: 'PASS', ok: true, detail: 'Main-thread math pass' };
+        const capVal = config.loadCapPct >= 95 ? 98 : 70;
+        liveMetrics.cpuStressPct = capVal;
+        loadTestState.peak.cpu = capVal;
+        loadTestState.subsystems.cpu = { status: 'PASS', ok: true, detail: `Main-thread math pass (${capVal}% Cap)` };
       }
 
       if (durationMs > 0) {

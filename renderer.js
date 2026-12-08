@@ -598,10 +598,18 @@
       : `CONTEXT ${contextWindow}-WORD · ${tokenBadgeCount} TOKENS · ${vocabCount} VOCAB · ${segmentsCount} SEGS`;
 
     ctx.save();
-    ctx.font = '700 11.5px "JetBrains Mono", Consolas, monospace';
-    const hdrW = Math.min(width - 32, Math.max(260, ctx.measureText(headerMsg).width + 32));
+    let hdrFont = 11.5;
+    ctx.font = `700 ${hdrFont}px "JetBrains Mono", Consolas, monospace`;
+    const maxHdrW = Math.max(120, width - 24);
+    let hdrTextW = ctx.measureText(headerMsg).width;
+    if (hdrTextW > maxHdrW - 18) {
+      hdrFont = Math.max(8, Math.floor((hdrFont * (maxHdrW - 18)) / hdrTextW * 10) / 10);
+      ctx.font = `700 ${hdrFont}px "JetBrains Mono", Consolas, monospace`;
+      hdrTextW = ctx.measureText(headerMsg).width;
+    }
+    const hdrW = Math.min(maxHdrW, Math.max(Math.min(260, maxHdrW), hdrTextW + 24));
     const hdrX = Math.round(width / 2 - hdrW / 2) + 0.5;
-    drawRoundedRectPath(ctx, hdrX, 14.5, hdrW, 26, 999);
+    drawRoundedRectPath(ctx, hdrX, 12.5, hdrW, 25, 999);
     ctx.fillStyle = '#0c0c10';
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
@@ -611,7 +619,7 @@
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(headerMsg, Math.round(width / 2), 28);
+    ctx.fillText(headerMsg, Math.round(width / 2), 25.5);
     ctx.restore();
 
     if (!step) {
@@ -633,21 +641,47 @@
     const phase = anim ? anim.phase : step.hit === false ? 'idle_corrected' : 'idle_hit';
     const elapsed = anim ? Math.max(0, (now || performance.now()) - (anim.localStartTime || 0)) : 0;
 
+    const statusTagText =
+      phase === 'predict'
+        ? 'PREDICTING NEXT WORD'
+        : phase === 'penalize'
+          ? `WRONG (EXPECT "${targetWord}") · PENALIZING`
+          : step.hit === false
+            ? `PENALIZED "${beforeWord}" → CORRECT WORD ✓`
+            : 'RIGHT WORD MATCHED ✓ (+REWARD)';
+    const statusTagColor =
+      phase === 'predict' ? '#ffd60a' : phase === 'penalize' ? '#ff5a50' : '#30d158';
+
+    ctx.save();
+    let stFont = 11;
+    ctx.font = `700 ${stFont}px "JetBrains Mono", Consolas, monospace`;
+    let stW = ctx.measureText(statusTagText).width;
+    const maxStW = Math.max(120, width - 20);
+    if (stW > maxStW) {
+      stFont = Math.max(8, Math.floor((stFont * maxStW) / stW * 10) / 10);
+      ctx.font = `700 ${stFont}px "JetBrains Mono", Consolas, monospace`;
+    }
+    ctx.fillStyle = statusTagColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(statusTagText, Math.round(width / 2), 52);
+    ctx.restore();
+
     const leftCenterX = Math.round(Math.max(66, Math.min(130, width * 0.24)));
-    const rightCenterX = Math.round(Math.min(width - 72, Math.max(leftCenterX + 150, width * 0.76)));
-    const centerY = Math.round(Math.max(122, height * 0.43));
+    const rightCenterX = Math.round(Math.min(width - 72, Math.max(leftCenterX + 146, width * 0.76)));
+    const centerY = Math.round(Math.max(138, height * 0.44));
 
     // Draw Context Words (capped up to 5 previous words) as razor-sharp word chips on the left
     const shownContext = prefixTokens.slice(-5);
     const isDenseCtx = shownContext.length >= 4;
     const barTopLimit = Math.round(Math.max(centerY + 58, height * 0.72));
-    const maxStackH = Math.max(110, barTopLimit - 82);
+    const maxStackH = Math.max(110, barTopLimit - 96);
     const pillSpacingY = isDenseCtx
       ? Math.min(34, Math.max(26, Math.floor(maxStackH / Math.max(1, shownContext.length))))
       : Math.min(46, Math.max(36, Math.floor((height * 0.34) / Math.max(1, shownContext.length))));
     const safeMidY = isDenseCtx
-      ? Math.round(Math.max(66 + ((shownContext.length - 1) * pillSpacingY) / 2, Math.min(centerY, barTopLimit - 36 - ((shownContext.length - 1) * pillSpacingY) / 2)))
-      : centerY;
+      ? Math.round(Math.max(92 + ((shownContext.length - 1) * pillSpacingY) / 2, Math.min(centerY, barTopLimit - 36 - ((shownContext.length - 1) * pillSpacingY) / 2)))
+      : Math.max(centerY, Math.round(88 + ((shownContext.length - 1) * pillSpacingY) / 2));
     const firstCtxY = safeMidY - ((shownContext.length - 1) * pillSpacingY) / 2;
 
     const activeOrderNum = step.orderUsed || shownContext.length;
@@ -657,11 +691,21 @@
         : `${shownContext.length}-GRAM CONTEXT WORDS`;
 
     ctx.save();
-    ctx.font = '700 10.5px "JetBrains Mono", Consolas, monospace';
+    let cyFont = 10.5;
+    ctx.font = `700 ${cyFont}px "JetBrains Mono", Consolas, monospace`;
+    let cyW = ctx.measureText(cycleTag).width;
+    const maxCyAvail = Math.max(100, Math.round(width * 0.56));
+    if (cyW > maxCyAvail) {
+      cyFont = Math.max(8, Math.floor((cyFont * maxCyAvail) / cyW * 10) / 10);
+      ctx.font = `700 ${cyFont}px "JetBrains Mono", Consolas, monospace`;
+      cyW = ctx.measureText(cycleTag).width;
+    }
+    const minLeftCenter = Math.ceil(cyW / 2) + 10;
+    const cycleTagX = Math.max(minLeftCenter, leftCenterX);
     ctx.fillStyle = '#ff8a82';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(cycleTag, leftCenterX, Math.round(firstCtxY - (isDenseCtx ? 18 : 24)));
+    ctx.fillText(cycleTag, cycleTagX, Math.round(firstCtxY - (isDenseCtx ? 16 : 20)));
     ctx.restore();
 
     let maxLeftEdge = leftCenterX + 50;
@@ -680,16 +724,14 @@
       contextAnchors.push({ x: box.right, y: py });
     }
 
-    // Draw Target / Predicted Word Pill on Right
+    // Draw Target / Predicted Word Pill on Right (status badge sits cleanly above at y=52)
     let rightBox;
     if (phase === 'predict') {
       rightBox = drawSharpWordPill(ctx, rightCenterX, centerY, beforeWord, {
         stroke: '#ffd60a',
         fontSize: 18,
-        tagText: 'PREDICTING NEXT WORD',
-        tagColor: '#ffd60a',
         highlight: true,
-        minWidth: 118,
+        minWidth: 112,
         stageWidth: width,
       });
     } else if (phase === 'penalize') {
@@ -698,27 +740,19 @@
         textColor: '#ffb4ae',
         fill: '#190808',
         fontSize: 18,
-        tagText: `WRONG (EXPECT "${targetWord}") · PENALIZING`,
-        tagColor: '#ff5a50',
         strikeThrough: true,
         highlight: true,
-        minWidth: 118,
+        minWidth: 112,
         stageWidth: width,
       });
     } else {
-      const tagLabel =
-        step.hit === false
-          ? `PENALIZED "${beforeWord}" → CORRECT WORD ✓`
-          : 'RIGHT WORD MATCHED ✓ (+REWARD)';
       rightBox = drawSharpWordPill(ctx, rightCenterX, centerY, targetWord, {
         stroke: '#30d158',
         textColor: '#ffffff',
         fill: '#07140b',
         fontSize: 18,
-        tagText: tagLabel,
-        tagColor: '#30d158',
         highlight: true,
-        minWidth: 118,
+        minWidth: 112,
         stageWidth: width,
       });
     }

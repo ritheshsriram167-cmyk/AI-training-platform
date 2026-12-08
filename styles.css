@@ -81,7 +81,9 @@ body {
 }
 
 .action-controls {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  overflow: visible;
+  gap: 5px;
 }
 
 .layers-drawer-toggle {
@@ -1235,6 +1237,12 @@ body:not(.mode-chatbot) .chatbot-only {
   color: var(--yellow-ring);
 }
 
+.offload-opt-btn.active.max-mode {
+  background-color: rgba(255, 69, 58, 0.18);
+  border-color: rgba(255, 69, 58, 0.58);
+  color: #ff6961;
+}
+
 .per-gpu-bars-list {
   display: flex;
   flex-direction: column;
@@ -1963,15 +1971,17 @@ body.sidebar-open #sidebar {
 
 .chart-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px 6px;
 }
 
 .chart-title-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 

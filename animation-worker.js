@@ -43,6 +43,8 @@ let cbSnapshot = {
 let lastNnPhaseSeq = -1;
 let lastCbPhaseSeq = -1;
 let rafRunning = false;
+let lastDrawAt = 0;
+let workerMaxDpr = 3;
 
 function scheduleLoopIfNeeded() {
   const animating = Boolean(
@@ -56,6 +58,7 @@ function scheduleLoopIfNeeded() {
 }
 
 function drawCurrentFrame(now) {
+  lastDrawAt = now || performance.now();
   if (activeTarget === 'chatbot') {
     if (cbCanvas && cbCtx) {
       renderChatbotFrame(cbCtx, cbSnapshot, now);
@@ -68,23 +71,28 @@ function drawCurrentFrame(now) {
 }
 
 function tickFrame(now) {
-  drawCurrentFrame(now);
   const stillAnimating = Boolean(
     (activeTarget === 'nn' && nnSnapshot.anim) ||
     (activeTarget === 'chatbot' && cbSnapshot.anim)
   );
-  if (stillAnimating) {
-    self.requestAnimationFrame(tickFrame);
-  } else {
+  if (!stillAnimating) {
+    drawCurrentFrame(now);
     rafRunning = false;
+    return;
   }
+  // Pace calm slow animations at ~32 FPS to keep CPU load minimal on Kaggle/Cloud
+  if (now - lastDrawAt >= 28) {
+    drawCurrentFrame(now);
+  }
+  self.requestAnimationFrame(tickFrame);
 }
 
-function applyCanvasSize(canvas, ctx, width, height, rawDpr) {
+function applyCanvasSize(canvas, ctx, width, height, rawDpr, maxDprOverride = null) {
   if (!canvas || !ctx) return { width, height, dpr: 2 };
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
-  const dpr = computeEffectiveDpr(rawDpr);
+  const cap = maxDprOverride === 2 ? 2 : workerMaxDpr === 2 ? 2 : 3;
+  const dpr = Math.min(cap, computeEffectiveDpr(rawDpr));
   const physW = Math.max(1, Math.round(w * dpr));
   const physH = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== physW || canvas.height !== physH) {
@@ -99,6 +107,7 @@ self.onmessage = function (e) {
   const msg = e.data || {};
 
   if (msg.type === 'init') {
+    if (msg.maxDpr === 2 || msg.maxDpr === 3) workerMaxDpr = msg.maxDpr;
     nnCanvas = msg.nnCanvas || null;
     cbCanvas = msg.cbCanvas || null;
     nnCtx = nnCanvas ? nnCanvas.getContext('2d', { alpha: false }) : null;
@@ -116,13 +125,14 @@ self.onmessage = function (e) {
   }
 
   if (msg.type === 'resize') {
+    if (msg.maxDpr === 2 || msg.maxDpr === 3) workerMaxDpr = msg.maxDpr;
     if (msg.target === 'nn' && nnCanvas && nnCtx) {
-      const sz = applyCanvasSize(nnCanvas, nnCtx, msg.width, msg.height, msg.dpr);
+      const sz = applyCanvasSize(nnCanvas, nnCtx, msg.width, msg.height, msg.dpr, msg.maxDpr);
       nnSnapshot.width = sz.width;
       nnSnapshot.height = sz.height;
       nnSnapshot.dpr = sz.dpr;
     } else if (msg.target === 'chatbot' && cbCanvas && cbCtx) {
-      const sz = applyCanvasSize(cbCanvas, cbCtx, msg.width, msg.height, msg.dpr);
+      const sz = applyCanvasSize(cbCanvas, cbCtx, msg.width, msg.height, msg.dpr, msg.maxDpr);
       cbSnapshot.width = sz.width;
       cbSnapshot.height = sz.height;
       cbSnapshot.dpr = sz.dpr;

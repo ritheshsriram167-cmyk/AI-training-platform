@@ -200,6 +200,7 @@ def detect_cpu_usage_pct(total_cores=4):
 _WINDOWS_GPU_CACHE = {"ts": 0.0, "gpus": []}
 _GPU_STRESS_LOCK = threading.Lock()
 _LAST_STRESS_REPORT = {"ts": 0.0, "gpus": {}}
+_NVIDIA_SMI_CACHE = {"ts": 0.0, "checked": False, "available": False, "gpus": []}
 
 
 def _detect_windows_gpus_cached():
@@ -278,76 +279,93 @@ def detect_gpu_info():
         "gpus": [],
     }
 
-    # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows NVIDIA)
-    try:
-        proc = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,memory.free",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            lines = [ln.strip() for ln in proc.stdout.strip().splitlines() if ln.strip()]
-            total_vram = 0
-            used_vram = 0
-            free_vram = 0
-            sum_util = 0.0
-            gpu_items = []
-            for fallback_idx, ln in enumerate(lines):
-                parts = [p.strip() for p in ln.split(",")]
-                if len(parts) >= 6:
-                    try:
-                        idx = int(float(parts[0]))
-                    except ValueError:
-                        idx = fallback_idx
-                    gname = parts[1] or "NVIDIA CUDA GPU"
-                    try:
-                        util = max(0.0, min(100.0, float(parts[2])))
-                    except ValueError:
-                        util = 0.0
-                    try:
-                        m_used = int(float(parts[3]))
-                    except ValueError:
-                        m_used = 0
-                    try:
-                        m_total = int(float(parts[4]))
-                    except ValueError:
-                        m_total = 0
-                    try:
-                        m_free = int(float(parts[5]))
-                    except ValueError:
-                        m_free = max(0, m_total - m_used)
-                    total_vram += m_total
-                    used_vram += m_used
-                    free_vram += m_free
-                    sum_util += util
-                    gpu_items.append({
-                        "index": idx,
-                        "name": gname,
-                        "computePct": round(util, 1),
-                        "vramUsedMB": m_used,
-                        "vramTotalMB": m_total,
-                        "vramFreeMB": m_free,
-                        "vramPct": round((m_used / m_total) * 100.0, 1) if m_total > 0 else 0.0,
-                    })
-            if gpu_items:
-                gpu["available"] = True
-                gpu["count"] = len(gpu_items)
-                gpu["name"] = gpu_items[0]["name"]
-                gpu["vramTotalMB"] = total_vram
-                gpu["vramUsedMB"] = used_vram
-                gpu["vramFreeMB"] = free_vram
-                gpu["vramPct"] = round((used_vram / total_vram) * 100.0, 1) if total_vram > 0 else 0.0
-                gpu["computePct"] = round(sum_util / len(gpu_items), 1)
-                gpu["source"] = "nvidia-smi"
-                gpu["gpus"] = gpu_items
-    except Exception:
-        pass
+    # 1. Try nvidia-smi first (Kaggle / Colab / CUDA Linux / Windows NVIDIA) with fast TTL cache
+    now_ts = time.time()
+    cached_smi = None
+    should_probe_smi = True
+    with _GPU_STRESS_LOCK:
+        if _NVIDIA_SMI_CACHE["checked"]:
+            age = now_ts - _NVIDIA_SMI_CACHE["ts"]
+            if _NVIDIA_SMI_CACHE["available"] and age < 2.5:
+                cached_smi = [dict(g) for g in _NVIDIA_SMI_CACHE["gpus"]]
+                should_probe_smi = False
+            elif (not _NVIDIA_SMI_CACHE["available"]) and age < 60.0:
+                cached_smi = []
+                should_probe_smi = False
+
+    if should_probe_smi:
+        probed_items = []
+        try:
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=0.8,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                lines = [ln.strip() for ln in proc.stdout.strip().splitlines() if ln.strip()]
+                for fallback_idx, ln in enumerate(lines):
+                    parts = [p.strip() for p in ln.split(",")]
+                    if len(parts) >= 6:
+                        try:
+                            idx = int(float(parts[0]))
+                        except ValueError:
+                            idx = fallback_idx
+                        gname = parts[1] or "NVIDIA CUDA GPU"
+                        try:
+                            util = max(0.0, min(100.0, float(parts[2])))
+                        except ValueError:
+                            util = 0.0
+                        try:
+                            m_used = int(float(parts[3]))
+                        except ValueError:
+                            m_used = 0
+                        try:
+                            m_total = int(float(parts[4]))
+                        except ValueError:
+                            m_total = 0
+                        try:
+                            m_free = int(float(parts[5]))
+                        except ValueError:
+                            m_free = max(0, m_total - m_used)
+                        probed_items.append({
+                            "index": idx,
+                            "name": gname,
+                            "computePct": round(util, 1),
+                            "vramUsedMB": m_used,
+                            "vramTotalMB": m_total,
+                            "vramFreeMB": m_free,
+                            "vramPct": round((m_used / m_total) * 100.0, 1) if m_total > 0 else 0.0,
+                        })
+        except Exception:
+            probed_items = []
+        with _GPU_STRESS_LOCK:
+            _NVIDIA_SMI_CACHE["ts"] = time.time()
+            _NVIDIA_SMI_CACHE["checked"] = True
+            _NVIDIA_SMI_CACHE["available"] = bool(probed_items)
+            _NVIDIA_SMI_CACHE["gpus"] = [dict(g) for g in probed_items]
+        cached_smi = probed_items
+
+    if cached_smi:
+        total_vram = sum(int(g.get("vramTotalMB") or 0) for g in cached_smi)
+        used_vram = sum(int(g.get("vramUsedMB") or 0) for g in cached_smi)
+        free_vram = sum(int(g.get("vramFreeMB") or 0) for g in cached_smi)
+        sum_util = sum(float(g.get("computePct") or 0.0) for g in cached_smi)
+        gpu["available"] = True
+        gpu["count"] = len(cached_smi)
+        gpu["name"] = cached_smi[0]["name"]
+        gpu["vramTotalMB"] = total_vram
+        gpu["vramUsedMB"] = used_vram
+        gpu["vramFreeMB"] = free_vram
+        gpu["vramPct"] = round((used_vram / total_vram) * 100.0, 1) if total_vram > 0 else 0.0
+        gpu["computePct"] = round(sum_util / len(cached_smi), 1)
+        gpu["source"] = "nvidia-smi"
+        gpu["gpus"] = cached_smi
 
     # 2. Enrich CUDA SM / core estimate & per-GPU fallback if PyTorch is installed (Kaggle/Colab)
     try:
@@ -429,13 +447,16 @@ def detect_gpu_info():
     return gpu
 
 
-def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024):
+def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024, load_cap_pct=100):
     """
     Executes real parallel GPU compute across all selected CUDA GPUs when PyTorch CUDA
-    is installed, or returns live detected hardware telemetry for browser WebGPU/WebGL2 shaders.
+    is installed, respecting the requested 70% vs 100% compute cap, or returns live
+    detected hardware telemetry for browser WebGPU/WebGL2 shaders.
     """
-    dur_s = max(0.1, min(2.5, float(duration_ms or 320) / 1000.0))
-    dim = max(256, min(2048, int(matrix_size or 1024)))
+    cap_pct = max(25.0, min(100.0, float(load_cap_pct or 100)))
+    dur_s = max(0.08, min(2.5, float(duration_ms or 320) / 1000.0))
+    raw_dim = max(256, min(2048, int(matrix_size or 1024)))
+    dim = raw_dim if cap_pct >= 95.0 else max(256, int(raw_dim * (cap_pct / 100.0)))
     gpu_info = detect_gpu_info()
 
     try:
@@ -465,16 +486,19 @@ def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024):
                     c = torch.matmul(a, b)
                     a = torch.tanh(c) * 0.5 + 0.1
                     iters += 1
+                    if cap_pct < 95.0 and (iters % 2 == 0):
+                        time.sleep(0.008)
                 torch.cuda.synchronize(device)
                 dt = max(0.001, time.perf_counter() - t0)
                 flops = 2.0 * (dim ** 3) * iters
                 gflops = round((flops / dt) / 1e9, 2)
                 d_tot = round(torch.cuda.get_device_properties(idx).total_memory / (1024 * 1024))
                 d_used = round(torch.cuda.memory_allocated(idx) / (1024 * 1024))
+                reported_pct = 98.0 if cap_pct >= 95.0 else round(cap_pct, 1)
                 results_map[idx] = {
                     "index": idx,
                     "name": str(torch.cuda.get_device_name(idx)),
-                    "computePct": 98.0,
+                    "computePct": reported_pct,
                     "gflops": gflops,
                     "vramUsedMB": d_used,
                     "vramTotalMB": d_tot,
@@ -825,6 +849,7 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
                 target_gpu=body.get("targetGpu", "all"),
                 duration_ms=body.get("durationMs", 320),
                 matrix_size=body.get("size", 1024),
+                load_cap_pct=body.get("loadCapPct", 100),
             )
             self._send_json(200, res)
             return

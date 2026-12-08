@@ -269,6 +269,22 @@
               <code id="gpu-backend-pill" class="compute-pill ok">GPU Ready</code>
             </div>
             <div id="gpu-loadtest-body" class="specs-dashboard-body">
+              <div class="option-row">
+                <label class="option-label" for="compute-hardware-select">Compute Mode</label>
+                <select id="compute-hardware-select" class="select-input compact-select">
+                  <option value="cpu-only">CPUs Only</option>
+                  <option value="cpu-gpu-1">CPUs + 1 GPU (GPU 1)</option>
+                  <option value="cpu-gpu-all" selected>CPUs + All GPUs</option>
+                </select>
+              </div>
+              <div class="cap-label-line">
+                <span>Max Compute Load</span>
+                <code id="load-cap-pill" class="compute-pill ok">70% Smooth</code>
+              </div>
+              <div class="offload-btn-group" role="group" aria-label="Select maximum compute load percentage">
+                <button id="load-cap-70-btn" type="button" class="offload-opt-btn active" aria-pressed="true">70% Load (Smooth)</button>
+                <button id="load-cap-100-btn" type="button" class="offload-opt-btn" aria-pressed="false">100% Max Push</button>
+              </div>
               <div class="offload-btn-group" role="group" aria-label="Enable or disable GPU compute">
                 <button id="gpu-enable-btn" type="button" class="offload-opt-btn active" aria-pressed="true">GPU Enabled</button>
                 <button id="gpu-disable-btn" type="button" class="offload-opt-btn" aria-pressed="false">GPU Disabled</button>
