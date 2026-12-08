@@ -52,11 +52,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
   height: 54px;
   min-height: 54px;
   max-height: 54px;
-  padding: 6px 14px;
+  padding: 6px 10px;
   background: linear-gradient(180deg, #0b0d14 0%, #06070b 100%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.11);
   flex-shrink: 0;
@@ -66,7 +66,7 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -77,11 +77,13 @@ body {
 }
 
 .structure-controls {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .action-controls {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   overflow: visible;
   gap: 5px;
 }
@@ -334,14 +336,16 @@ body {
 
 /* Download Model Button in Top Bar */
 .download-btn {
-  padding: 7px 13px;
+  padding: 6px 11px;
   background-color: rgba(48, 209, 88, 0.14);
   color: var(--ok-green);
   border: 1px solid rgba(48, 209, 88, 0.42);
   border-radius: 8px;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
 }
@@ -516,14 +520,24 @@ body:not(.mode-chatbot) .chatbot-only {
 .chatbot-top-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
+  gap: 6px;
+  padding: 4px 10px;
   border-radius: 999px;
   background-color: var(--surface);
   border: 1px solid rgba(48, 209, 88, 0.35);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+#chatbot-top-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ring-green {
@@ -2199,7 +2213,7 @@ body.sidebar-open #sidebar {
 
 .chatbot-canvas-wrap {
   flex: 1 1 auto;
-  min-height: 220px;
+  min-height: 230px;
   position: relative;
 }
 
@@ -2213,14 +2227,14 @@ body.sidebar-open #sidebar {
 
 .chatbot-chat-strip {
   flex: 0 0 auto;
-  max-height: 220px;
-  min-height: 138px;
+  max-height: 168px;
+  min-height: 112px;
   border-top: 1px solid var(--border);
   background-color: #050507;
-  padding: 10px 16px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .chatbot-chat-header {
@@ -3206,4 +3220,73 @@ body.sidebar-open #sidebar {
   display: flex;
   align-items: center;
   gap: 5px;
+}
+
+/* Token-Based Stage Top Input / Bigram / Trigram / Unlimited Full-Sentence Display */
+.cb-top-io-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  background: linear-gradient(180deg, rgba(16, 22, 34, 0.96) 0%, rgba(9, 11, 17, 0.96) 100%);
+  border-bottom: 1px solid rgba(48, 209, 88, 0.28);
+  flex-shrink: 0;
+}
+
+.cb-top-question-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  column-gap: 8px;
+}
+
+.cb-q-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.cb-q-wrap code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #ffffff;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.cb-grams-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.cb-gram-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  background-color: var(--bg-black);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 5px;
+  min-width: 0;
+}
+
+.cb-gram-chip-wide {
+  border-color: rgba(48, 209, 88, 0.24);
+}
+
+.cb-gram-chip code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.28;
 }

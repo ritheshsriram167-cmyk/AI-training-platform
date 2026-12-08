@@ -170,13 +170,11 @@
 
       const gpuCount = Number(this.rawEnv.gpuCount) || (Array.isArray(this.rawEnv.gpus) ? this.rawEnv.gpus.length : 0);
       const activeGpuAllowed =
-        this.activeModelId === 'neural-model'
-          ? this.hardwareMode === 'cpu-only'
-            ? 0
-            : this.hardwareMode === 'cpu-gpu-1'
-              ? Math.min(1, gpuCount)
-              : gpuCount
-          : 0;
+        this.hardwareMode === 'cpu-only'
+          ? 0
+          : this.hardwareMode === 'cpu-gpu-1'
+            ? Math.min(1, gpuCount)
+            : gpuCount;
 
       this.allocations.set('graphics', {
         status: 'ACTIVE',

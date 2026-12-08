@@ -320,26 +320,39 @@ self.onmessage = function (e) {
     }
 
     if (task === 'chatbot_train_batch') {
-      const { exportedState, segments, penaltyRule, targetOrder, cascadeBelow } = payload;
+      const { exportedState, segments, penaltyRule, targetOrder, cascadeBelow, verifyUntilExact } = payload;
       const model = TokenChatbotModel.fromExport(exportedState);
       if (penaltyRule) model.penaltyRule = penaltyRule;
       let sampleStep = null;
+      let lastRollout = null;
       let segHits = 0;
       let segPenalties = 0;
+      let exactSentences = 0;
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        const res = model.trainSegment(seg.tokens, {
-          recordSteps: i === segments.length - 1,
-          penaltyRule: model.penaltyRule,
-          targetOrder,
-          cascadeBelow: cascadeBelow !== false,
-        });
-        segHits += res.segHits;
-        segPenalties += res.segPenalties;
-        if (i === segments.length - 1 && res.steps && res.steps.length > 0) {
-          // Pick an instructive penalized step if one occurred, otherwise last step
-          const penStep = res.steps.find((s) => !s.hit);
-          sampleStep = penStep || res.steps[res.steps.length - 1];
+        const useVerify = verifyUntilExact !== false;
+        const res = useVerify
+          ? model.trainSegmentUntilExact(seg, {
+              penaltyRule: model.penaltyRule,
+              maxVerifyPasses: 8,
+              targetOrder,
+            })
+          : model.trainSegment(seg, {
+              recordSteps: i === segments.length - 1,
+              penaltyRule: model.penaltyRule,
+              targetOrder,
+              cascadeBelow: cascadeBelow !== false,
+            });
+        segHits += res.segHits || 0;
+        segPenalties += res.segPenalties || 0;
+        if (res.exactSentenceMatch) exactSentences += 1;
+        if (i === segments.length - 1) {
+          lastRollout = res;
+          const stepList = res.chainSteps || res.steps || [];
+          if (stepList.length > 0) {
+            const penStep = stepList.find((s) => !s.hit);
+            sampleStep = penStep || stepList[stepList.length - 1];
+          }
         }
       }
       self.postMessage({
@@ -349,7 +362,9 @@ self.onmessage = function (e) {
           exportedState: model.exportState(),
           segHits,
           segPenalties,
+          exactSentences,
           sampleStep,
+          lastRollout,
         },
       });
       return;

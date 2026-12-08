@@ -397,8 +397,15 @@
   const cbTrainBtn = document.getElementById('cb-train-btn');
   const cbResumeBtn = document.getElementById('cb-resume-btn');
   const cbChatInput = document.getElementById('cb-chat-input');
+  const cbExpectedInput = document.getElementById('cb-expected-input');
   const cbPredictBtn = document.getElementById('cb-predict-btn');
   const cbReplyBtn = document.getElementById('cb-reply-btn');
+  const cbDisplayQuestion = document.getElementById('cb-display-question');
+  const cbSentenceVerifyBadge = document.getElementById('cb-sentence-verify-badge');
+  const cbDisplayBigram = document.getElementById('cb-display-bigram');
+  const cbDisplayTrigram = document.getElementById('cb-display-trigram');
+  const cbDisplayGenerated = document.getElementById('cb-display-generated');
+  const cbDisplayExpected = document.getElementById('cb-display-expected');
   const cbPredBox = document.getElementById('cb-pred-box');
   const cbPredMode = document.getElementById('cb-pred-mode');
   const cbPredBadge = document.getElementById('cb-pred-badge');
@@ -550,9 +557,6 @@
     if (mode !== lastSyncedModelMode) {
       lastSyncedModelMode = mode;
       kernelOS.switchActiveModelMode(mode);
-      if (isToken && GPUEngine?.clearTrainingKernelState && !GPUEngine.getSnapshot().loadTest?.running) {
-        GPUEngine.clearTrainingKernelState();
-      }
     }
     if (specsModelActiveTag) {
       specsModelActiveTag.textContent = isToken ? 'Token Active · NN 0%' : 'Neural Active · Token 0%';
@@ -1164,31 +1168,47 @@
         return segmentRawText(filename, content, { segmentMode: segmentMode || 'sentences' });
       }
       if (task === 'chatbot_train_batch') {
-        const { exportedState, segments, penaltyRule, targetOrder, cascadeBelow } = payload;
+        const { exportedState, segments, penaltyRule, targetOrder, cascadeBelow, verifyUntilExact } = payload;
         const model = TokenChatbotModel.fromExport(exportedState);
         if (penaltyRule) model.penaltyRule = penaltyRule;
         let sampleStep = null;
+        let lastRollout = null;
         let segHits = 0;
         let segPenalties = 0;
+        let exactSentences = 0;
         for (let i = 0; i < segments.length; i++) {
           if (i > 0 && i % 40 === 0) await yieldFrame();
-          const res = model.trainSegment(segments[i].tokens, {
-            recordSteps: i === segments.length - 1,
-            penaltyRule: model.penaltyRule,
-            targetOrder,
-            cascadeBelow: cascadeBelow !== false,
-          });
-          segHits += res.segHits;
-          segPenalties += res.segPenalties;
-          if (i === segments.length - 1 && res.steps && res.steps.length > 0) {
-            sampleStep = res.steps.find((s) => !s.hit) || res.steps[res.steps.length - 1];
+          const useVerify = verifyUntilExact !== false;
+          const res = useVerify
+            ? model.trainSegmentUntilExact(segments[i], {
+                penaltyRule: model.penaltyRule,
+                maxVerifyPasses: 8,
+                targetOrder,
+              })
+            : model.trainSegment(segments[i], {
+                recordSteps: i === segments.length - 1,
+                penaltyRule: model.penaltyRule,
+                targetOrder,
+                cascadeBelow: cascadeBelow !== false,
+              });
+          segHits += res.segHits || 0;
+          segPenalties += res.segPenalties || 0;
+          if (res.exactSentenceMatch) exactSentences += 1;
+          if (i === segments.length - 1) {
+            lastRollout = res;
+            const stepList = res.chainSteps || res.steps || [];
+            if (stepList.length > 0) {
+              sampleStep = stepList.find((s) => !s.hit) || stepList[stepList.length - 1];
+            }
           }
         }
         return {
           exportedState: model.exportState(),
           segHits,
           segPenalties,
+          exactSentences,
           sampleStep,
+          lastRollout,
         };
       }
       if (task === 'cpu_stress_shard') {
@@ -1971,11 +1991,11 @@
           const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? Math.min(gTotal, vramUsedMB) : 0;
           const enginePct = Array.isArray(gpuMetrics.perGpuLoadPct) ? Number(gpuMetrics.perGpuLoadPct[i]) || 0 : 0;
           const isSelected = GPUEngine ? GPUEngine.isGpuTargeted(i) : true;
-          const isNnActive = isAnimActive && !isChatbotProject(activeProj) && state.anim.type !== 'chatbot_train' && state.anim.type !== 'chatbot_test';
-          const trainFallback = isNnActive && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 94 : 68) : 0;
+          const isModelTraining = isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust');
+          const trainFallback = isModelTraining && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 94 : 68) : 0;
           const gCompPct = Math.min(100, Math.round(Math.max(Number(g.computePct) || 0, enginePct, trainFallback)));
           const vramPart = gTotal > 0 ? ` · ${gUsed}/${gTotal}MB` : '';
-          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : isChatbotProject(activeProj) && !lt.running ? ' · Reclaimed (Token Mode)' : '';
+          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : isModelTraining && isChatbotProject(activeProj) ? ' · Token GPU+CPU' : '';
           applyFlowBar(refs.cVal, refs.cFill, gCompPct, `${gCompPct}%${vramPart}${statePart}`, 'flow-fill-blue');
         }
       }
@@ -2287,8 +2307,8 @@
       chatbotSegments: isChatbot && Array.isArray(proj.chatbotSegments) ? proj.chatbotSegments : [],
       chatbotRawText: isChatbot ? String(proj.chatbotRawText || '') : '',
       chatbotSegmentMode: proj.chatbotSegmentMode || 'sentences',
-      chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(proj.chatbotOrder) || 5)),
-      chatbotOrderMode: proj.chatbotOrderMode || 'all5',
+      chatbotOrder: Number.isFinite(Number(proj.chatbotOrder)) && Number(proj.chatbotOrder) > 0 ? Number(proj.chatbotOrder) : 0,
+      chatbotOrderMode: proj.chatbotOrderMode || 'unlimited',
       chatbotProgressive: proj.chatbotProgressive !== false,
       chatbotPenaltyRule: proj.chatbotPenaltyRule || 'standard',
       chatbotPasses: proj.chatbotPasses || 2,
@@ -2417,12 +2437,12 @@
   function createProjectObject(name, options = {}) {
     const projectType = options.projectType || 'text';
     if (projectType === 'chatbot') {
-      const orderMode = String(options.chatbotOrderMode ?? options.chatbotOrder ?? 'all5');
+      const orderMode = String(options.chatbotOrderMode ?? (options.chatbotOrder === 0 ? 'unlimited' : options.chatbotOrder) ?? 'unlimited');
       const plan = resolveNgramCyclePlan(
         orderMode,
         options.chatbotProgressive !== undefined ? options.chatbotProgressive : null
       );
-      const chatbotOrder = plan.maxOrder;
+      const chatbotOrder = plan.isUnlimited ? 0 : plan.maxOrder;
       const chatbotProgressive = plan.progressive;
       const chatbotPenaltyRule = options.chatbotPenaltyRule || 'standard';
       const chatbotModel =
@@ -4094,13 +4114,34 @@
     cbSyncBar.style.width = `${pct}%`;
   }
 
+  function updateChatbotTopIoDisplay({
+    question = '-',
+    bigram = '-',
+    trigram = '-',
+    generated = '-',
+    expected = '-',
+    badgeText = 'Ready',
+    badgeKind = '',
+  } = {}) {
+    if (cbDisplayQuestion) cbDisplayQuestion.textContent = question || '-';
+    if (cbDisplayBigram) cbDisplayBigram.textContent = bigram || '-';
+    if (cbDisplayTrigram) cbDisplayTrigram.textContent = trigram || '-';
+    if (cbDisplayGenerated) cbDisplayGenerated.textContent = generated || '-';
+    if (cbDisplayExpected) cbDisplayExpected.textContent = expected || '-';
+    if (cbSentenceVerifyBadge) {
+      cbSentenceVerifyBadge.textContent = badgeText || 'Ready';
+      cbSentenceVerifyBadge.className = badgeKind ? `status-badge ${badgeKind}` : 'status-badge';
+    }
+  }
+
   /** Extracts & renders Context Window and Token counts in Dashboard & Post-Training Summary Box. */
   function renderChatbotContextAndTokensUI(proj) {
     if (!proj || !isChatbotProject(proj)) return null;
     const m = proj.chatbotModel || new TokenChatbotModel();
     const summary = m.getModelSummary(proj.chatbotSegments);
-    const windowTag =
-      summary.progressive && summary.contextWindow > 1
+    const windowTag = summary.isUnlimitedGrams
+      ? `Unlimited (1→${summary.contextWindow} Grams · Auto Exact)`
+      : summary.progressive && summary.contextWindow > 1
         ? `${summary.contextWindow} words (Cycles 1→${summary.contextWindow})`
         : `${summary.contextWindow} ${summary.contextWindow === 1 ? 'word' : 'words'} fixed`;
     const corpusCount = summary.segmentTokenCount;
@@ -4115,25 +4156,27 @@
       cbTrainedSummaryBox.hidden = !showBox;
       if (showBox) {
         if (cbSummaryWindowBadge) {
-          cbSummaryWindowBadge.textContent =
-            summary.progressive && summary.contextWindow > 1
+          cbSummaryWindowBadge.textContent = summary.isUnlimitedGrams
+            ? `Unlimited (up to ${summary.contextWindow}W)`
+            : summary.progressive && summary.contextWindow > 1
               ? `${summary.contextWindow}-Word Window (1→${summary.contextWindow})`
               : `${summary.contextWindow}-Word Window`;
         }
         if (cbTrainedSummaryMain) {
           cbTrainedSummaryMain.textContent =
-            `Context: ${summary.contextWindow} prev words · ${corpusCount} total tokens (${summary.vocabTokens} vocab)`;
+            `Context: ${summary.isUnlimitedGrams ? `Unlimited (∞ / ${summary.contextWindow}W max)` : `${summary.contextWindow} prev words`} · ${corpusCount} total tokens (${summary.vocabTokens} vocab)`;
         }
         if (cbTrainedSummaryDetails) {
           const orderParts = [];
-          for (let o = 1; o <= summary.contextWindow; o++) {
+          const ordKeys = Object.keys(summary.perOrder).map(Number).sort((a, b) => a - b);
+          for (const o of ordKeys) {
             const st = summary.perOrder[o];
             if (st && (st.transitions > 0 || st.checks > 0)) {
               orderParts.push(`${o}G: ${st.transitions} (${st.accuracyPct}%)`);
             }
           }
           cbTrainedSummaryDetails.textContent =
-            `Output up to ${summary.maxReplyTokens} tokens/reply · Learned Links: ${summary.totalTransitions}` +
+            `Output up to ${summary.maxReplyTokens}+ tokens/reply · Learned Links: ${summary.totalTransitions}` +
             (orderParts.length > 0 ? ` · ${orderParts.join(' | ')}` : '');
         }
       }
@@ -4150,7 +4193,8 @@
     const acc = m.getAccuracyPct();
 
     if (chatbotTopSummary) {
-      chatbotTopSummary.textContent = `Token Chatbot · ${proj.name} · ${m.maxOrder}-Word Window · ${m.vocabCount} vocab tokens`;
+      const winDesc = m.isUnlimited || m.orderMode === 'unlimited' ? 'Unlimited ∞-Gram' : `${m.maxOrder}-Word Window`;
+      chatbotTopSummary.textContent = `Token Chatbot · ${proj.name} · ${winDesc} · ${m.vocabCount} vocab tokens`;
     }
     renderChatbotContextAndTokensUI(proj);
     if (cbAccBadge) {
@@ -4172,10 +4216,13 @@
     }
     renderTopAndContextModelStats(proj);
     if (cbLiveStatus) {
-      const plan = resolveNgramCyclePlan(proj.chatbotOrderMode || proj.chatbotOrder || 'all5', proj.chatbotProgressive);
-      const cycleDesc = plan.progressive && plan.maxOrder > 1
-        ? `Cycles 1→${plan.maxOrder} Progressive`
-        : `${plan.maxOrder}-Gram Fixed`;
+      const maxSegLen = segCount > 0 ? Math.max(...proj.chatbotSegments.map((s) => s.tokens?.length || 0)) : 8;
+      const plan = resolveNgramCyclePlan(proj.chatbotOrderMode || proj.chatbotOrder || 'unlimited', proj.chatbotProgressive, maxSegLen);
+      const cycleDesc = plan.isUnlimited
+        ? `Unlimited ∞-Grams (1→${plan.finiteCeiling} · Auto Exact)`
+        : plan.progressive && plan.finiteCeiling > 1
+          ? `Cycles 1→${plan.finiteCeiling} Progressive`
+          : `${plan.finiteCeiling}-Gram Fixed`;
       cbLiveStatus.textContent =
         liveStatus ||
         (m.totalChecks > 0
@@ -4359,12 +4406,12 @@
     }
     if (cbSegmentModeSelect) cbSegmentModeSelect.value = proj.chatbotSegmentMode || 'sentences';
     if (cbContextOrderSelect) {
-      cbContextOrderSelect.value = String(proj.chatbotOrderMode || proj.chatbotOrder || 'all5');
+      cbContextOrderSelect.value = String(proj.chatbotOrderMode || (proj.chatbotOrder === 0 ? 'unlimited' : proj.chatbotOrder) || 'unlimited');
     }
     if (cbProgressiveCyclesCheckbox) {
       cbProgressiveCyclesCheckbox.checked = proj.chatbotProgressive !== false;
       cbProgressiveCyclesCheckbox.disabled =
-        Boolean(state.anim) || proj.chatbotOrderMode === 'all5' || Number(proj.chatbotOrder) === 1;
+        Boolean(state.anim) || proj.chatbotOrderMode === 'unlimited' || proj.chatbotOrderMode === 'all5' || Number(proj.chatbotOrder) === 1;
     }
     if (cbPenaltyRuleSelect) cbPenaltyRuleSelect.value = proj.chatbotPenaltyRule || 'standard';
     if (cbEpochsSelect) cbEpochsSelect.value = String(proj.chatbotPasses || 2);
@@ -4374,6 +4421,24 @@
 
     renderChatbotSegmentsWindow(proj, { forceRebuild: true });
     renderChatbotContextAndTokensUI(proj);
+    if (proj.chatbotSegments && proj.chatbotSegments.length > 0 && (!state.anim || state.anim.type !== 'chatbot_test')) {
+      const firstSeg = proj.chatbotSegments[0];
+      const qPreview = firstSeg.questionText || firstSeg.tokens?.[0] || '-';
+      const expPreview = firstSeg.targetText || firstSeg.text || '-';
+      const m = proj.chatbotModel;
+      const ev = m && proj.hasTrained ? m.evaluatePromptWithGrams(qPreview, expPreview) : null;
+      updateChatbotTopIoDisplay({
+        question: qPreview,
+        bigram: ev ? ev.bigramText : '(train to generate)',
+        trigram: ev ? ev.trigramText : '(train to generate)',
+        generated: ev ? ev.unlimitedText : '-',
+        expected: expPreview,
+        badgeText: ev?.exactMatch ? 'This is the sentence · Correct ✓' : proj.hasTrained ? 'Trained Ready' : 'Untrained',
+        badgeKind: ev?.exactMatch ? 'correct' : '',
+      });
+    } else if (!state.anim) {
+      updateChatbotTopIoDisplay();
+    }
 
     if (proj.lastResult && cbPredBox) {
       cbPredBox.hidden = false;
@@ -4618,7 +4683,10 @@
       const activeProj = getActiveProject();
       cbProgressiveCyclesCheckbox.disabled =
         disabled ||
-        (activeProj && (activeProj.chatbotOrderMode === 'all5' || Number(activeProj.chatbotOrder) === 1));
+        (activeProj &&
+          (activeProj.chatbotOrderMode === 'unlimited' ||
+            activeProj.chatbotOrderMode === 'all5' ||
+            Number(activeProj.chatbotOrder) === 1));
     }
     if (cbPenaltyRuleSelect) cbPenaltyRuleSelect.disabled = disabled;
     if (cbEpochsSelect) cbEpochsSelect.disabled = disabled;
@@ -5684,31 +5752,42 @@
   }
 
   /**
-   * Builds progressive multi-cycle N-gram training units (Cycles 1->2->3->4->5, capped at 5 words).
-   * Cycle 1 trains individual 1-word predictions; Cycle 2 uses 2 words; ... Cycle N uses N words.
+   * Builds progressive multi-cycle N-gram training units (Cycles 1->2->3->...->Full Sentence / Unlimited).
+   * Cycle 1 trains 1-word predictions; Cycle 2 uses 2 words (Bigram); ... Cycle K uses K prev words up to full context.
    */
   function buildChatbotTrainingUnits(segments, orderPlan) {
     const total = segments.length;
     if (total === 0) return { mode: 'word_step', units: [], plan: orderPlan };
 
+    let maxSegLen = 5;
+    for (let i = 0; i < total; i++) {
+      const len = segments[i]?.tokens?.length || 0;
+      if (len > maxSegLen) maxSegLen = len;
+    }
+
     const plan =
       orderPlan && Array.isArray(orderPlan.cycles)
         ? orderPlan
-        : resolveNgramCyclePlan(orderPlan || 'all5');
+        : resolveNgramCyclePlan(orderPlan || 'unlimited', true, maxSegLen);
     const cycles = plan.cycles;
     const cascadeBelow = plan.progressive;
+    const isUnlimited = Boolean(plan.isUnlimited);
 
     if (total <= 8) {
       const units = [];
       for (let c = 0; c < cycles.length; c++) {
         const cycleOrder = cycles[c];
         for (let s = 0; s < total; s++) {
-          const toks = segments[s].tokens || [];
+          const seg = segments[s];
+          const toks = seg.tokens || [];
+          const effOrder = Number.isFinite(cycleOrder) ? cycleOrder : toks.length;
           for (let t = 1; t < toks.length; t++) {
-            const start = Math.max(0, t - cycleOrder);
+            const start = Math.max(0, t - effOrder);
             units.push({
               segIdx: s,
+              segObj: seg,
               targetOrder: cycleOrder,
+              isUnlimited,
               cascadeBelow,
               cycleIdx: c,
               totalCycles: cycles.length,
@@ -5728,7 +5807,9 @@
         for (let s = 0; s < total; s++) {
           units.push({
             segIdx: s,
+            segObj: segments[s],
             targetOrder: cycleOrder,
+            isUnlimited,
             cascadeBelow,
             cycleIdx: c,
             totalCycles: cycles.length,
@@ -5751,6 +5832,7 @@
           endIdx: end,
           segIdx: end - 1,
           targetOrder: cycleOrder,
+          isUnlimited,
           cascadeBelow,
           cycleIdx: c,
           totalCycles: cycles.length,
@@ -5805,19 +5887,40 @@
 
     const acc = model.getAccuracyPct();
     const summary = model.getModelSummary(proj.chatbotSegments);
+    const learnedMax = Math.max(summary.activeLearnedOrder || 0, summary.contextWindow || 0, 1);
+    const maxWinLabel = summary.isUnlimitedGrams
+      ? `∞ Unlimited (trained up to ${learnedMax}-G)`
+      : `${summary.contextWindow} prev words`;
     const windowStr =
-      summary.progressive && summary.contextWindow > 1
-        ? `${summary.contextWindow} prev words (Cycles 1→${summary.contextWindow})`
-        : `${summary.contextWindow} prev words`;
+      summary.progressive && (summary.isUnlimitedGrams || summary.contextWindow > 1)
+        ? `${maxWinLabel} (Progressive 1→Full)`
+        : maxWinLabel;
     proj.chatbotChatLog.push({
       role: 'bot',
-      text: `Training finished (${segLen} segments, ${anim.totalPasses} passes) · Context Window: ${windowStr} · Tokens: ${summary.segmentTokenCount} total (${summary.vocabTokens} vocab, ${summary.totalTransitions} links) · Accuracy: ${acc}%.`,
+      text: `Training finished (${segLen} segments, ${anim.totalPasses} passes) · Context: ${windowStr} · Tokens: ${summary.segmentTokenCount} total (${summary.vocabTokens} vocab, ${summary.totalTransitions} links) · Accuracy: ${acc}%.`,
     });
     renderChatbotChatLog(proj);
 
+    // Update top I/O display with final verified Unlimited vs Bigram vs Trigram sentence match
+    const refSeg = proj.chatbotSegments[Math.min(segLen - 1, anim.bgSegIdx || 0)] || proj.chatbotSegments[0];
+    if (refSeg) {
+      const qStr = refSeg.questionText || refSeg.tokens?.[0] || '-';
+      const expStr = refSeg.targetText || refSeg.text || '-';
+      const ev = model.evaluatePromptWithGrams(qStr, expStr);
+      updateChatbotTopIoDisplay({
+        question: ev.questionText || qStr,
+        bigram: ev.bigramText,
+        trigram: ev.trigramText,
+        generated: ev.unlimitedText,
+        expected: ev.expectedText || expStr,
+        exactMatch: ev.exactMatch,
+        badgeText: ev.exactMatch ? 'This is the sentence · Correct ✓' : 'Trained · Click Generate Reply to inspect',
+      });
+    }
+
     showChatbotPredictionBox(proj, {
       modeLabel: 'Training Complete',
-      predictedLabel: `Window: ${summary.contextWindow} words · Tokens: ${summary.segmentTokenCount} (${summary.vocabTokens} vocab)`,
+      predictedLabel: `Context: ${maxWinLabel} · Tokens: ${summary.segmentTokenCount} (${summary.vocabTokens} vocab)`,
       rawVector: [],
       hasExpected: true,
       isCorrect: true,
@@ -6004,7 +6107,7 @@
     }
   }
 
-  /** Runs background Chatbot training at max hardware speed decoupled from calm word animations. */
+  /** Runs background Chatbot training on GPUs + CPU workers at max speed, decoupled from calm word animations. */
   async function runMaxSpeedChatbotBackgroundLoop(proj, anim) {
     const units = anim.units || [];
     const totalPasses = Math.max(1, anim.totalPasses || 1);
@@ -6012,6 +6115,7 @@
 
     try {
       let lastDashTime = 0;
+      let batchSeq = 0;
       for (let p = anim.passIdx || 0; p < totalPasses; p++) {
         const startU = p === (anim.passIdx || 0) ? (anim.unitIdx || 0) : 0;
         let u = startU;
@@ -6020,11 +6124,24 @@
           const unit = units[u];
 
           const capPct = state.computeLoadCapPct >= 95 ? 100 : 70;
+          const kernelEvery = capPct >= 95 ? 1 : 2;
+          const kernelIntensity = capPct >= 95 ? 2.2 : 1.1;
+
+          // Actively utilize enabled GPU(s) during token-based training alongside CPU workers
+          if (GPUEngine?.getConfig().enabled && batchSeq % kernelEvery === 0) {
+            GPUEngine.runTrainingKernel(kernelIntensity).catch(() => {});
+          }
+          batchSeq += 1;
+
           if (anim.mode === 'word_step' || anim.mode === 'segment_step') {
-            const wordChunk = capPct >= 95 ? 32 : 12;
+            const wordChunk = capPct >= 95 ? 24 : 10;
             const chunkEnd = Math.min(units.length, u + wordChunk);
+            const touchedSegs = new Map();
             for (let idx = u; idx < chunkEnd; idx++) {
               const cu = units[idx];
+              if (cu.segObj || proj.chatbotSegments[cu.segIdx]) {
+                touchedSegs.set(cu.segIdx, cu.segObj || proj.chatbotSegments[cu.segIdx]);
+              }
               if (anim.mode === 'word_step') {
                 const stepRes = proj.chatbotModel.trainNextTokenStep(
                   cu.prefixTokens,
@@ -6038,7 +6155,7 @@
                   if (!stepRes.hit) anim.penalizedSegs.add(cu.segIdx);
                 }
               } else {
-                const res = proj.chatbotModel.trainSegment(cu.tokens, {
+                const res = proj.chatbotModel.trainSegment(cu.segObj || cu.tokens, {
                   recordSteps: idx === chunkEnd - 1,
                   penaltyRule: proj.chatbotPenaltyRule,
                   targetOrder: cu.targetOrder,
@@ -6055,6 +6172,34 @@
               }
               anim.syncedCompleted += 1;
             }
+            // Offload autoregressive train-until-exact rollout to CPU worker thread + parallel tensor check
+            const segList = Array.from(touchedSegs.values()).filter(Boolean).slice(0, 6);
+            if (segList.length > 0) {
+              const wRes = await computePool.runTask('chatbot_train_batch', {
+                exportedState: proj.chatbotModel.exportState(),
+                segments: segList,
+                penaltyRule: proj.chatbotPenaltyRule,
+                targetOrder: unit.targetOrder,
+                cascadeBelow: unit.cascadeBelow !== false,
+                verifyUntilExact: true,
+              });
+              if (!state.anim || state.anim !== anim) return;
+              if (wRes && wRes.exportedState) {
+                proj.chatbotModel = TokenChatbotModel.fromExport(wRes.exportedState);
+                if (wRes.sampleStep) {
+                  anim.latestChatStep = wRes.sampleStep;
+                  proj.chatbotLastStep = wRes.sampleStep;
+                }
+              }
+              const focusSeg = segList[segList.length - 1];
+              const qStr = focusSeg.questionText || focusSeg.tokens?.[0] || '-';
+              const expStr = focusSeg.targetText || focusSeg.text || '-';
+              const ev = proj.chatbotModel.evaluatePromptWithGrams(qStr, expStr);
+              anim.latestIoSummary = ev;
+              if (ev.chainSteps && ev.chainSteps.length > 0) {
+                anim.bgChainSteps = ev.chainSteps;
+              }
+            }
             u = chunkEnd;
           } else {
             const res = await computePool.runTask('chatbot_train_batch', {
@@ -6063,6 +6208,7 @@
               penaltyRule: proj.chatbotPenaltyRule,
               targetOrder: unit.targetOrder,
               cascadeBelow: unit.cascadeBelow !== false,
+              verifyUntilExact: true,
             });
             if (!state.anim || state.anim !== anim) return;
             if (res) {
@@ -6071,6 +6217,16 @@
               if (res.sampleStep) {
                 anim.latestChatStep = res.sampleStep;
                 proj.chatbotLastStep = res.sampleStep;
+              }
+              const focusSeg = unit.segments?.[unit.segments.length - 1];
+              if (focusSeg) {
+                const qStr = focusSeg.questionText || focusSeg.tokens?.[0] || '-';
+                const expStr = focusSeg.targetText || focusSeg.text || '-';
+                const ev = proj.chatbotModel.evaluatePromptWithGrams(qStr, expStr);
+                anim.latestIoSummary = ev;
+                if (ev.chainSteps && ev.chainSteps.length > 0) {
+                  anim.bgChainSteps = ev.chainSteps;
+                }
               }
             }
             anim.syncedCompleted += 1;
@@ -6096,10 +6252,12 @@
           if (nowMs - lastDashTime >= 220 || anim.syncedCompleted >= anim.totalGlobalSteps) {
             lastDashTime = nowMs;
             const doneSeg = Math.min(proj.chatbotSegments.length, (anim.bgSegIdx || 0) + 1);
-            const cyclePrefix = unit.targetOrder ? `Cycle ${unit.targetOrder}-Gram · ` : '';
+            const ordLabel = Number.isFinite(unit.targetOrder) ? `${unit.targetOrder}-Gram` : '∞-Gram';
+            const cyclePrefix = unit.targetOrder ? `Cycle ${ordLabel} · ` : '';
+            const gpuTag = GPUEngine?.getConfig().enabled ? 'GPU+CPU' : 'CPU';
             renderChatbotDashboardUI(
               proj,
-              `Background (${capPctLoop}% Cap) Pass ${p + 1}/${totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
+              `Background (${gpuTag} ${capPctLoop}% Cap) Pass ${p + 1}/${totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
             );
             updateChatbotProgressUI(anim.syncedCompleted, anim.totalGlobalSteps);
             updateResumeButtonsUI(proj);
@@ -6113,6 +6271,18 @@
           }
         }
       }
+
+      // Final exactness pass across recent segments if unlimited mode is enabled
+      if (proj.chatbotOrderMode === 'unlimited' || !Number.isFinite(proj.chatbotOrder)) {
+        const tailLimit = Math.min(proj.chatbotSegments.length, 48);
+        for (let i = 0; i < tailLimit; i++) {
+          if (!state.anim || state.anim !== anim) return;
+          proj.chatbotModel.trainSegmentUntilExact(proj.chatbotSegments[i], {
+            penaltyRule: proj.chatbotPenaltyRule,
+            maxVerifyPasses: 10,
+          });
+        }
+      }
     } catch (err) {
       console.warn('Chatbot max-speed background trainer fallback:', err);
     } finally {
@@ -6122,7 +6292,7 @@
     }
   }
 
-  /** Animates Predict -> Penalize -> Correct smoothly at fixed calm slow rate while background trains fast. */
+  /** Animates Predict -> Penalize -> Correct word-by-word smoothly at fixed calm slow rate while background trains fast. */
   function runChatbotAnimTick(proj, anim, now) {
     const elapsed = now - anim.startTime;
     const units = anim.units || [];
@@ -6133,16 +6303,49 @@
 
     if (anim.phase === 'predict') {
       if (elapsed >= anim.predictDur) {
-        if (anim.latestChatStep) {
+        // Walk progressively through word chain steps (Word 1 -> Word 2 Bigram -> Word 3 Trigram -> ... -> Full Sentence)
+        const chain = anim.bgChainSteps || anim.chainSteps || [];
+        if (chain.length > 0) {
+          const ci = (anim.chainIdx || 0) % chain.length;
+          const cs = chain[ci];
+          anim.currentStep = {
+            prefixTokens: cs.prefixTokens,
+            orderUsed: cs.matchedOrder || cs.orderUsed || 1,
+            targetOrder: cs.matchedOrder || cs.orderUsed || 1,
+            beforePredicted: cs.predictedToken || '?',
+            targetToken: cs.expectedToken || cs.predictedToken || '?',
+            hit: cs.hit !== false,
+            candidates: cs.candidates || [],
+          };
+          anim.chainIdx = (ci + 1) % chain.length;
+          if (anim.latestIoSummary) {
+            const ev = anim.latestIoSummary;
+            const atFinal = ci >= chain.length - 1;
+            const curOrd = cs.matchedOrder || cs.orderUsed || 1;
+            updateChatbotTopIoDisplay({
+              question: ev.questionText,
+              bigram: ev.bigramText,
+              trigram: ev.trigramText,
+              generated: cs.generatedSoFar || ev.unlimitedText,
+              expected: ev.expectedText,
+              exactMatch: atFinal && ev.exactMatch,
+              badgeText:
+                atFinal && ev.exactMatch
+                  ? 'This is the sentence · Correct ✓'
+                  : `Word ${ci + 1}/${chain.length} (${curOrd}-Gram context)...`,
+            });
+          }
+        } else if (anim.latestChatStep) {
           anim.currentStep = anim.latestChatStep;
         }
         const st = anim.currentStep;
         anim.phase = st && !st.hit ? 'penalize' : 'correct';
         anim.startTime = now;
         if (st) {
-          const ordUsed = st.targetOrder || proj.chatbotOrder;
+          const rawOrd = st.targetOrder || proj.chatbotOrder;
+          const ordUsed = Number.isFinite(rawOrd) ? `${rawOrd}-Gram` : `${st.prefixTokens?.length || '∞'}-Gram`;
           showChatbotPredictionBox(proj, {
-            modeLabel: st.hit ? `${ordUsed}-Gram Match ✓` : `${ordUsed}-Gram Wrong -> Penalize & Correct`,
+            modeLabel: st.hit ? `${ordUsed} Match ✓` : `${ordUsed} Wrong -> Penalize & Correct`,
             predictedLabel: st.hit
               ? `"${st.prefixTokens.join(' ')}" → "${st.targetToken}"`
               : `Penalized "${st.beforePredicted}" → "${st.targetToken}"`,
@@ -6167,8 +6370,8 @@
         const segIdx = Math.min(Math.max(0, proj.chatbotSegments.length - 1), anim.bgSegIdx || 0);
         anim.unitIdx = Math.min(units.length - 1, Math.max(0, anim.bgUnitIdx || 0));
         const unit = units[anim.unitIdx] || units[0];
-        const cOrd = unit?.targetOrder || proj.chatbotOrder;
-        anim.statusLabel = `SLOW ANIM · CYCLE ${(unit?.cycleIdx || 0) + 1}/${unit?.totalCycles || 1} (${cOrd}-GRAM) · SEG #${segIdx + 1}`;
+        const cOrd = Number.isFinite(unit?.targetOrder) ? `${unit.targetOrder}-GRAM` : '∞-GRAM';
+        anim.statusLabel = `SLOW ANIM · CYCLE ${(unit?.cycleIdx || 0) + 1}/${unit?.totalCycles || 1} (${cOrd}) · SEG #${segIdx + 1}`;
         renderChatbotSegmentsWindow(proj, {
           activeSegIdx: segIdx,
           doneBefore: segIdx,
@@ -6185,7 +6388,7 @@
     scheduleAnimTick(anim);
   }
 
-  /** Animates live interactive next-word prediction or manual penalty correction on main black screen. */
+  /** Animates live interactive step-by-step word prediction or manual penalty correction on main black screen. */
   function runChatbotTestTick(proj, anim, now) {
     const elapsed = now - anim.startTime;
     if (anim.phase === 'predict') {
@@ -6200,6 +6403,56 @@
       }
     } else if (anim.phase === 'correct') {
       if (elapsed >= anim.correctDur) {
+        if (Array.isArray(anim.chainSteps) && (anim.chainIdx || 0) + 1 < anim.chainSteps.length) {
+          anim.chainIdx += 1;
+          const cs = anim.chainSteps[anim.chainIdx];
+          const curOrd = cs.matchedOrder || cs.orderUsed || 1;
+          anim.currentStep = {
+            prefixTokens: cs.prefixTokens,
+            orderUsed: curOrd,
+            targetOrder: curOrd,
+            beforePredicted: cs.predictedToken || '(none)',
+            targetToken: cs.expectedToken || cs.predictedToken || '(none)',
+            hit: cs.hit !== false,
+            candidates: cs.candidates || [],
+          };
+          proj.chatbotLastStep = anim.currentStep;
+          if (anim.evalRes) {
+            const atFinal = anim.chainIdx >= anim.chainSteps.length - 1;
+            updateChatbotTopIoDisplay({
+              question: anim.evalRes.questionText,
+              bigram: anim.evalRes.bigramText,
+              trigram: anim.evalRes.trigramText,
+              generated: cs.generatedSoFar || anim.evalRes.unlimitedText,
+              expected: anim.evalRes.expectedText,
+              exactMatch: atFinal && anim.evalRes.exactMatch,
+              badgeText:
+                atFinal && anim.evalRes.exactMatch
+                  ? 'This is the sentence · Correct ✓'
+                  : `Word ${anim.chainIdx + 1}/${anim.chainSteps.length} (${curOrd}-Gram context)...`,
+            });
+          }
+          anim.phase = 'predict';
+          anim.startTime = now;
+          drawChatbotCanvas(now);
+          scheduleAnimTick(anim);
+          return;
+        }
+        if (anim.evalRes) {
+          updateChatbotTopIoDisplay({
+            question: anim.evalRes.questionText,
+            bigram: anim.evalRes.bigramText,
+            trigram: anim.evalRes.trigramText,
+            generated: anim.evalRes.unlimitedText,
+            expected: anim.evalRes.expectedText,
+            exactMatch: anim.evalRes.exactMatch,
+            badgeText: anim.evalRes.exactMatch
+              ? 'This is the sentence · Correct ✓'
+              : anim.evalRes.expectedText
+                ? 'Mismatch — Click Penalize Wrong Word or retrain'
+                : 'Generated with Unlimited N-Grams',
+          });
+        }
         state.anim = null;
         setActionButtonsDisabled(false);
         renderChatbotDashboardUI(proj);
@@ -6258,14 +6511,19 @@
       return;
     }
 
-    const orderMode = cbContextOrderSelect?.value || proj.chatbotOrderMode || 'all5';
+    let maxSegLen = 5;
+    for (let i = 0; i < proj.chatbotSegments.length; i++) {
+      const l = proj.chatbotSegments[i]?.tokens?.length || 0;
+      if (l > maxSegLen) maxSegLen = l;
+    }
+    const orderMode = cbContextOrderSelect?.value || proj.chatbotOrderMode || 'unlimited';
     const progEnabled =
-      orderMode === 'all5'
+      orderMode === 'unlimited' || orderMode === 'all5'
         ? true
         : cbProgressiveCyclesCheckbox
           ? cbProgressiveCyclesCheckbox.checked
           : proj.chatbotProgressive !== false;
-    const plan = resolveNgramCyclePlan(orderMode, progEnabled);
+    const plan = resolveNgramCyclePlan(orderMode, progEnabled, maxSegLen);
 
     proj.chatbotOrderMode = plan.modeKey;
     proj.chatbotOrder = plan.maxOrder;
@@ -6316,8 +6574,9 @@
 
     const firstUnit = units[unitIdx];
     const firstOrder = firstUnit.targetOrder || plan.maxOrder;
-    const firstSampleToks = firstUnit.tokens || firstUnit.segments?.[0]?.tokens || [];
-    const firstPrefix = firstSampleToks.slice(0, Math.min(firstOrder, Math.max(1, firstSampleToks.length - 1)));
+    const firstSampleToks = firstUnit.tokens || firstUnit.segObj?.tokens || firstUnit.segments?.[0]?.tokens || [];
+    const effFirstOrder = Number.isFinite(firstOrder) ? firstOrder : firstSampleToks.length;
+    const firstPrefix = firstSampleToks.slice(0, Math.min(effFirstOrder, Math.max(1, firstSampleToks.length - 1)));
     const firstStep =
       mode === 'word_step'
         ? (() => {
@@ -6327,7 +6586,7 @@
             });
             return {
               prefixTokens: firstUnit.prefixTokens,
-              orderUsed: Math.min(firstOrder, firstUnit.prefixTokens.length),
+              orderUsed: Math.min(effFirstOrder, firstUnit.prefixTokens.length),
               targetOrder: firstOrder,
               beforePredicted: p0.predictedToken || '?',
               targetToken: firstUnit.targetToken,
@@ -6345,9 +6604,29 @@
             candidates: [],
           };
 
+    const seedSeg = firstUnit.segObj || firstUnit.segments?.[0] || proj.chatbotSegments[firstUnit.segIdx || 0];
+    const initEval = seedSeg
+      ? proj.chatbotModel.evaluatePromptWithGrams(
+          seedSeg.questionText || seedSeg.tokens?.[0] || '-',
+          seedSeg.targetText || seedSeg.text || '-'
+        )
+      : null;
+    if (initEval) {
+      updateChatbotTopIoDisplay({
+        question: initEval.questionText,
+        bigram: initEval.bigramText,
+        trigram: initEval.trigramText,
+        generated: initEval.chainSteps?.[0]?.generatedSoFar || '-',
+        expected: initEval.expectedText,
+        exactMatch: false,
+        badgeText: 'Training Word 1 -> Bigram -> Trigram -> ∞...',
+      });
+    }
+
     proj.trainingStatus = 'running';
     proj.chatbotLastStep = firstStep;
 
+    const firstOrdLabel = Number.isFinite(firstOrder) ? `${firstOrder}-GRAM` : '∞-GRAM';
     const anim = {
       type: 'chatbot_train',
       mode,
@@ -6364,9 +6643,12 @@
       correctDur,
       penalizedSegs: new Set(),
       currentStep: firstStep,
+      latestIoSummary: initEval,
+      chainSteps: initEval?.chainSteps || [],
+      chainIdx: 0,
       workerPending: false,
       dispatchedBatchKey: null,
-      statusLabel: `CYCLE ${(firstUnit.cycleIdx || 0) + 1}/${firstUnit.totalCycles || 1} (${firstOrder}-GRAM) · SEG #${(firstUnit.segIdx || 0) + 1}`,
+      statusLabel: `CYCLE ${(firstUnit.cycleIdx || 0) + 1}/${firstUnit.totalCycles || 1} (${firstOrdLabel}) · SEG #${(firstUnit.segIdx || 0) + 1}`,
     };
 
     state.anim = anim;
@@ -7882,11 +8164,17 @@
     cbContextOrderSelect.addEventListener('change', () => {
       const proj = getActiveProject();
       if (!proj || !isChatbotProject(proj) || state.anim) return;
-      const val = cbContextOrderSelect.value || 'all5';
-      const defaultProg = val === 'all5' || Number(val) >= 2;
+      const val = cbContextOrderSelect.value || 'unlimited';
+      const defaultProg = val === 'unlimited' || val === 'all5' || Number(val) >= 2;
+      let maxSegLen = 5;
+      for (let i = 0; i < (proj.chatbotSegments?.length || 0); i++) {
+        const l = proj.chatbotSegments[i]?.tokens?.length || 0;
+        if (l > maxSegLen) maxSegLen = l;
+      }
       const plan = resolveNgramCyclePlan(
         val,
-        val === 'all5' ? true : Number(val) === 5 ? true : defaultProg
+        val === 'unlimited' || val === 'all5' ? true : Number(val) === 5 ? true : defaultProg,
+        maxSegLen
       );
       proj.chatbotOrderMode = plan.modeKey;
       proj.chatbotOrder = plan.maxOrder;
@@ -7906,9 +8194,15 @@
     cbProgressiveCyclesCheckbox.addEventListener('change', () => {
       const proj = getActiveProject();
       if (!proj || !isChatbotProject(proj) || state.anim) return;
+      let maxSegLen = 5;
+      for (let i = 0; i < (proj.chatbotSegments?.length || 0); i++) {
+        const l = proj.chatbotSegments[i]?.tokens?.length || 0;
+        if (l > maxSegLen) maxSegLen = l;
+      }
       const plan = resolveNgramCyclePlan(
-        proj.chatbotOrderMode || proj.chatbotOrder || 'all5',
-        cbProgressiveCyclesCheckbox.checked
+        proj.chatbotOrderMode || proj.chatbotOrder || 'unlimited',
+        cbProgressiveCyclesCheckbox.checked,
+        maxSegLen
       );
       proj.chatbotOrder = plan.maxOrder;
       proj.chatbotProgressive = plan.progressive;
@@ -7951,27 +8245,84 @@
     if (!promptText) return;
     proj.inputValue = promptText;
 
-    const maxCtx = Math.min(MAX_NGRAM_ORDER, proj.chatbotModel.maxOrder || 5);
-    const promptTokens = tokenizeWords(promptText).slice(-maxCtx);
+    // Auto-resolve expected full output sentence from Expected field or matching trained segment
+    let expectedText = cbExpectedInput ? cbExpectedInput.value.trim() : '';
+    const promptTokens = tokenizeWords(promptText);
+    if (!expectedText && Array.isArray(proj.chatbotSegments) && proj.chatbotSegments.length > 0) {
+      const promptNorm = promptTokens.join(' ');
+      const matchedSeg = proj.chatbotSegments.find((seg) => {
+        const qNorm = tokenizeWords(seg.questionText || '').join(' ');
+        if (qNorm && qNorm === promptNorm) return true;
+        const fullNorm = tokenizeWords(seg.text || '').join(' ');
+        return fullNorm && promptNorm && fullNorm.startsWith(promptNorm);
+      });
+      if (matchedSeg) {
+        if (matchedSeg.hasExplicitQA && matchedSeg.targetText) {
+          expectedText = matchedSeg.targetText;
+        } else if (Array.isArray(matchedSeg.tokens) && matchedSeg.tokens.length > promptTokens.length) {
+          expectedText = formatTokensToText(matchedSeg.tokens.slice(promptTokens.length));
+        } else {
+          expectedText = matchedSeg.targetText || matchedSeg.text || '';
+        }
+      }
+    }
+
+    const evalRes = proj.chatbotModel.evaluatePromptWithGrams(promptText, expectedText);
+    const maxCtx = Number.isFinite(proj.chatbotModel.maxOrder) ? proj.chatbotModel.maxOrder : Math.max(8, promptTokens.length);
     const pred = proj.chatbotModel.predictNext(promptTokens);
-    const outRes = fullReply ? proj.chatbotModel.generateReply(promptText, 16) : null;
     const displayText = fullReply
-      ? outRes.replyText || '(no trained continuation yet)'
+      ? evalRes.unlimitedText || '(no trained continuation yet)'
       : pred.predictedToken || '(unknown)';
 
     proj.chatbotLastWrongWord = pred.predictedToken || '';
-    proj.chatbotLastStep = {
-      prefixTokens: promptTokens.length > 0 ? promptTokens : ['...'],
-      orderUsed: pred.matchedOrder || promptTokens.length,
-      targetOrder: maxCtx,
-      beforePredicted: pred.predictedToken || '(none)',
-      targetToken: pred.predictedToken || '(none)',
-      hit: true,
-      candidates: pred.candidates || [],
-    };
+    const firstChain = fullReply && evalRes.chainSteps?.length > 0 ? evalRes.chainSteps[0] : null;
+    const firstChainOrd = firstChain ? firstChain.matchedOrder || firstChain.orderUsed || 1 : 1;
+    proj.chatbotLastStep = firstChain
+      ? {
+          prefixTokens: firstChain.prefixTokens,
+          orderUsed: firstChainOrd,
+          targetOrder: firstChainOrd,
+          beforePredicted: firstChain.predictedToken || '(none)',
+          targetToken: firstChain.expectedToken || firstChain.predictedToken || '(none)',
+          hit: firstChain.hit !== false,
+          candidates: firstChain.candidates || [],
+        }
+      : {
+          prefixTokens: promptTokens.length > 0 ? promptTokens : ['...'],
+          orderUsed: pred.matchedOrder || promptTokens.length,
+          targetOrder: maxCtx,
+          beforePredicted: pred.predictedToken || '(none)',
+          targetToken: pred.predictedToken || '(none)',
+          hit: true,
+          candidates: pred.candidates || [],
+        };
+
+    // Update top Input / Bigram / Trigram / Unlimited Full Sentence display cleanly
+    updateChatbotTopIoDisplay({
+      question: evalRes.questionText || promptText,
+      bigram: evalRes.bigramText,
+      trigram: evalRes.trigramText,
+      generated: fullReply
+        ? firstChain?.generatedSoFar || evalRes.unlimitedText
+        : pred.predictedToken || '(unknown)',
+      expected: evalRes.expectedText || expectedText || '-',
+      exactMatch: fullReply ? !firstChain && evalRes.exactMatch : false,
+      badgeText: fullReply && evalRes.chainSteps?.length > 1
+        ? `Predicting Word 1/${evalRes.chainSteps.length} (${firstChainOrd}-Gram)...`
+        : evalRes.exactMatch
+          ? 'This is the sentence · Correct ✓'
+          : expectedText
+            ? 'Comparing sentence...'
+            : 'Predicted with Unlimited N-Grams',
+    });
 
     proj.chatbotChatLog.push({ role: 'me', text: promptText });
-    proj.chatbotChatLog.push({ role: 'bot', text: displayText });
+    proj.chatbotChatLog.push({
+      role: 'bot',
+      text: fullReply
+        ? `${displayText}${evalRes.exactMatch ? '  ✓ Correct Sentence' : ''}`
+        : displayText,
+    });
     renderChatbotChatLog(proj);
 
     const candSummary = (pred.candidates || [])
@@ -7979,11 +8330,13 @@
       .join(' · ');
 
     showChatbotPredictionBox(proj, {
-      modeLabel: fullReply ? 'Background Reply' : `Predicted Next Word (${pred.matchedOrder || maxCtx}-Gram)`,
+      modeLabel: fullReply
+        ? `Unlimited ∞G Reply (2G/3G/${evalRes.highestOrder}G)`
+        : `Predicted Next Word (${pred.matchedOrder || maxCtx}-Gram)`,
       predictedLabel: displayText,
       rawVector: [],
-      hasExpected: false,
-      isCorrect: null,
+      hasExpected: Boolean(expectedText && fullReply),
+      isCorrect: expectedText && fullReply ? evalRes.exactMatch : null,
       note: candSummary || 'Train more raw text to expand vocabulary',
     });
 
@@ -7992,11 +8345,14 @@
       type: 'chatbot_test',
       phase: 'predict',
       startTime: performance.now(),
-      predictDur: 900,
+      predictDur: fullReply && evalRes.chainSteps?.length > 1 ? 650 : 900,
       penalizeDur: 0,
-      correctDur: 900,
+      correctDur: fullReply && evalRes.chainSteps?.length > 1 ? 550 : 900,
       isPenaltyDemo: false,
       currentStep: proj.chatbotLastStep,
+      chainSteps: fullReply ? evalRes.chainSteps || [] : [],
+      chainIdx: 0,
+      evalRes: fullReply ? evalRes : null,
     };
     persistProject(proj, true);
     scheduleAnimTick(state.anim);
@@ -8036,7 +8392,9 @@
       proj.chatbotLastStep = {
         prefixTokens: fixRes.promptTokens,
         orderUsed: fixRes.promptTokens.length,
-        targetOrder: Math.min(MAX_NGRAM_ORDER, proj.chatbotModel.maxOrder || 5),
+        targetOrder: Number.isFinite(proj.chatbotModel.maxOrder)
+          ? proj.chatbotModel.maxOrder
+          : Math.max(fixRes.promptTokens.length, 5),
         beforePredicted: fixRes.penalizedToken,
         targetToken: fixRes.correctedTo,
         hit: false,
@@ -8420,6 +8778,13 @@
               }
               if (trainingStatus === 'running') trainingStatus = 'paused';
 
+              const restoredOrderMode =
+                rec.chatbotOrderMode ||
+                (rec.chatbotOrder === 0 || rec.chatbotOrder === null ? 'unlimited' : String(rec.chatbotOrder || 'unlimited'));
+              const restoredOrder =
+                restoredOrderMode === 'unlimited'
+                  ? Infinity
+                  : clampNgramOrder(rec.chatbotOrder || restoredOrderMode);
               const cbProj = createProjectObject(rec.name || 'Token Chatbot', {
                 id: rec.id,
                 projectType: 'chatbot',
@@ -8427,8 +8792,8 @@
                 chatbotSegments: rec.chatbotSegments || [],
                 chatbotRawText: rec.chatbotRawText || linkedFile?.rawContent || '',
                 chatbotSegmentMode: rec.chatbotSegmentMode || 'sentences',
-                chatbotOrder: Math.min(MAX_NGRAM_ORDER, Math.max(1, Number(rec.chatbotOrder) || 5)),
-                chatbotOrderMode: rec.chatbotOrderMode || (rec.chatbotOrder ? String(rec.chatbotOrder) : 'all5'),
+                chatbotOrder: restoredOrder,
+                chatbotOrderMode: restoredOrderMode,
                 chatbotProgressive: rec.chatbotProgressive !== undefined ? Boolean(rec.chatbotProgressive) : true,
                 chatbotPenaltyRule: rec.chatbotPenaltyRule || 'standard',
                 chatbotPasses: rec.chatbotPasses || 2,

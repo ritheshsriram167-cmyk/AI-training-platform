@@ -566,7 +566,7 @@
     }
 
     ctx.restore();
-    return { w, h, left, top, right: left + w, centerY: y };
+    return { w, h, left, top, right: left + w, bottom: top + h, centerY: y };
   }
 
   /**
@@ -669,26 +669,37 @@
 
     const leftCenterX = Math.round(Math.max(66, Math.min(130, width * 0.24)));
     const rightCenterX = Math.round(Math.min(width - 72, Math.max(leftCenterX + 146, width * 0.76)));
-    const centerY = Math.round(Math.max(138, height * 0.44));
+    const candidateSectionH = (step.candidates && step.candidates.length > 0) ? 62 : 12;
+    const barTopLimit = Math.round(Math.max(152, height - candidateSectionH));
+    const centerY = Math.round(Math.max(122, Math.min(barTopLimit - 32, height * 0.43)));
 
-    // Draw Context Words (capped up to 5 previous words) as razor-sharp word chips on the left
-    const shownContext = prefixTokens.slice(-5);
+    // Draw dynamic Unlimited Context Words (compact ellipsis chip when exceeding visible rows) cleanly above candidate cards
+    const totalCtxCount = prefixTokens.length;
+    const maxVisibleCtx = height < 310 ? 5 : 7;
+    const shownContext =
+      totalCtxCount > maxVisibleCtx
+        ? [`+${totalCtxCount - (maxVisibleCtx - 1)} earlier`, ...prefixTokens.slice(-(maxVisibleCtx - 1))]
+        : prefixTokens;
     const isDenseCtx = shownContext.length >= 4;
-    const barTopLimit = Math.round(Math.max(centerY + 58, height * 0.72));
-    const maxStackH = Math.max(110, barTopLimit - 96);
+    const pillPadY = isDenseCtx ? (height < 310 ? 8 : 11) : 18;
+    const ctxTopMargin = 88;
+    const maxStackH = Math.max(76, barTopLimit - 24 - ctxTopMargin);
     const pillSpacingY = isDenseCtx
-      ? Math.min(34, Math.max(26, Math.floor(maxStackH / Math.max(1, shownContext.length))))
-      : Math.min(46, Math.max(36, Math.floor((height * 0.34) / Math.max(1, shownContext.length))));
-    const safeMidY = isDenseCtx
-      ? Math.round(Math.max(92 + ((shownContext.length - 1) * pillSpacingY) / 2, Math.min(centerY, barTopLimit - 36 - ((shownContext.length - 1) * pillSpacingY) / 2)))
-      : Math.max(centerY, Math.round(88 + ((shownContext.length - 1) * pillSpacingY) / 2));
-    const firstCtxY = safeMidY - ((shownContext.length - 1) * pillSpacingY) / 2;
+      ? Math.min(32, Math.max(20, Math.floor(maxStackH / Math.max(1, shownContext.length))))
+      : Math.min(44, Math.max(32, Math.floor(maxStackH / Math.max(1, shownContext.length))));
+    const halfSpan = ((shownContext.length - 1) * pillSpacingY) / 2;
+    const maxCenterForBottom = barTopLimit - 28 - halfSpan;
+    const minCenterForTop = ctxTopMargin + halfSpan;
+    const safeMidY = Math.round(
+      Math.max(minCenterForTop, Math.min(centerY, maxCenterForBottom))
+    );
+    const firstCtxY = safeMidY - halfSpan;
 
-    const activeOrderNum = step.orderUsed || shownContext.length;
+    const activeOrderNum = step.orderUsed || totalCtxCount;
     const cycleTag =
       step.targetOrder && step.targetOrder !== activeOrderNum
-        ? `CYCLE ${step.targetOrder}-GRAM · CONTEXT (${shownContext.length})`
-        : `${shownContext.length}-GRAM CONTEXT WORDS`;
+        ? `CYCLE ${step.targetOrder}-GRAM · CONTEXT (${totalCtxCount})`
+        : `${totalCtxCount}-GRAM CONTEXT WORDS`;
 
     ctx.save();
     let cyFont = 10.5;
@@ -705,22 +716,24 @@
     ctx.fillStyle = '#ff8a82';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(cycleTag, cycleTagX, Math.round(firstCtxY - (isDenseCtx ? 16 : 20)));
+    ctx.fillText(cycleTag, cycleTagX, Math.round(firstCtxY - (isDenseCtx ? 13 : 18)));
     ctx.restore();
 
     let maxLeftEdge = leftCenterX + 50;
+    let maxPillBottom = centerY + 20;
     const contextAnchors = [];
     for (let i = 0; i < shownContext.length; i++) {
       const py = Math.round(firstCtxY + i * pillSpacingY);
       const box = drawSharpWordPill(ctx, leftCenterX, py, shownContext[i], {
         stroke: '#ff453a',
-        fontSize: isDenseCtx ? 13 : shownContext.length > 2 ? 14.5 : 16,
-        padY: isDenseCtx ? 12 : 20,
-        padX: isDenseCtx ? 24 : 32,
+        fontSize: isDenseCtx ? (height < 310 ? 11.5 : 13) : shownContext.length > 2 ? 14.5 : 16,
+        padY: pillPadY,
+        padX: isDenseCtx ? 20 : 32,
         highlight: phase === 'predict',
-        minWidth: isDenseCtx ? 88 : 96,
+        minWidth: isDenseCtx ? 84 : 96,
       });
       if (box.right > maxLeftEdge) maxLeftEdge = box.right;
+      if (box.bottom > maxPillBottom) maxPillBottom = box.bottom;
       contextAnchors.push({ x: box.right, y: py });
     }
 
@@ -823,7 +836,9 @@
     const candidates = step.candidates || [];
     if (candidates.length > 0) {
       const topC = candidates.slice(0, 5);
-      const barTopY = Math.round(Math.max(centerY + 62, height * 0.72));
+      const barTopY = Math.round(
+        Math.min(height - 44, Math.max(centerY + 56, maxPillBottom + 24, height * 0.72))
+      );
 
       ctx.save();
       ctx.font = '700 11px "JetBrains Mono", Consolas, monospace';

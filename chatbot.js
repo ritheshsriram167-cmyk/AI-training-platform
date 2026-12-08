@@ -8,48 +8,61 @@
   'use strict';
 
   const MAX_CHATBOT_BYTES = Number.POSITIVE_INFINITY; // Unlimited chatbot corpus & model size
-  const MAX_NGRAM_ORDER = 5; // Context window strictly capped up to 5 previous words
+  const MAX_NGRAM_ORDER = Number.POSITIVE_INFINITY; // Unlimited N-grams up to full sentence context
+  const UNLIMITED_HARD_SANITY_CAP = 64; // Bounds internal array sizes for huge paragraphs cleanly
   const DEFAULT_MAX_REPLY_TOKENS = 16; // Default generated continuation tokens per chat reply
 
   const NGRAM_MODE_SPECS = {
-    '1': { id: '1', maxOrder: 1, progressive: false, shortLabel: '1-Gram', label: '1-Gram (Unigram · 1 Word)' },
-    '2': { id: '2', maxOrder: 2, progressive: true, shortLabel: 'Bigram (2)', label: 'Bigram (2 Words + Below)' },
-    '3': { id: '3', maxOrder: 3, progressive: true, shortLabel: 'Trigram (3)', label: 'Trigram (3 Words + Below)' },
-    '4': { id: '4', maxOrder: 4, progressive: true, shortLabel: '4-Gram', label: '4-Gram (4 Words + Below)' },
-    '5': { id: '5', maxOrder: 5, progressive: true, shortLabel: '5-Gram', label: '5-Gram (Up to 5 + Below)' },
-    all5: { id: 'all5', maxOrder: 5, progressive: true, shortLabel: 'All 1→5', label: 'All-On Progressive (Cycles 1→5)' },
+    '1': { id: '1', maxOrder: 1, unlimited: false, progressive: false, shortLabel: '1-Gram', label: '1-Gram (Unigram · 1 Word)' },
+    '2': { id: '2', maxOrder: 2, unlimited: false, progressive: true, shortLabel: 'Bigram (2)', label: 'Bigram (2 Words + Below)' },
+    '3': { id: '3', maxOrder: 3, unlimited: false, progressive: true, shortLabel: 'Trigram (3)', label: 'Trigram (3 Words + Below)' },
+    '4': { id: '4', maxOrder: 4, unlimited: false, progressive: true, shortLabel: '4-Gram', label: '4-Gram (4 Words + Below)' },
+    '5': { id: '5', maxOrder: 5, unlimited: false, progressive: true, shortLabel: '5-Gram', label: '5-Gram (5 Words + Below)' },
+    all5: { id: 'all5', maxOrder: 5, unlimited: false, progressive: true, shortLabel: 'All 1→5', label: 'All-On Progressive (Cycles 1→5)' },
+    unlimited: { id: 'unlimited', maxOrder: Number.POSITIVE_INFINITY, unlimited: true, progressive: true, shortLabel: 'Unlimited ∞', label: 'Unlimited N-Grams (1→Full · Exact)' },
   };
 
   function clampNgramOrder(val) {
+    if (val === Number.POSITIVE_INFINITY || String(val).toLowerCase() === 'unlimited') {
+      return Number.POSITIVE_INFINITY;
+    }
     const n = Number(val);
     if (!Number.isFinite(n)) return 3;
-    return Math.min(MAX_NGRAM_ORDER, Math.max(1, Math.round(n)));
+    return Math.min(UNLIMITED_HARD_SANITY_CAP, Math.max(1, Math.round(n)));
   }
 
-  function resolveNgramCyclePlan(orderModeOrNum, progressiveOverride = null) {
-    const rawKey = String(orderModeOrNum ?? 'all5');
+  function resolveNgramCyclePlan(orderModeOrNum = 'unlimited', progressiveOverride = null, maxSegmentLen = 8) {
+    const rawKey = String(orderModeOrNum ?? 'unlimited');
     const spec = NGRAM_MODE_SPECS[rawKey];
-    const maxOrder = spec ? spec.maxOrder : clampNgramOrder(orderModeOrNum);
+    const isUnlimited = spec ? Boolean(spec.unlimited) : rawKey === 'unlimited' || orderModeOrNum === Number.POSITIVE_INFINITY;
+    const finiteCeiling = isUnlimited
+      ? Math.min(UNLIMITED_HARD_SANITY_CAP, Math.max(5, Number(maxSegmentLen) ? Number(maxSegmentLen) - 1 : 6))
+      : spec
+        ? spec.maxOrder
+        : clampNgramOrder(orderModeOrNum);
+    const maxOrder = isUnlimited ? Number.POSITIVE_INFINITY : finiteCeiling;
     const progressive =
-      rawKey === 'all5'
+      isUnlimited || rawKey === 'all5'
         ? true
         : progressiveOverride !== null && progressiveOverride !== undefined
           ? Boolean(progressiveOverride)
           : spec
             ? spec.progressive
-            : maxOrder >= 2;
+            : finiteCeiling >= 2;
     const cycles = [];
-    if (progressive && maxOrder > 1) {
-      for (let c = 1; c <= maxOrder; c++) cycles.push(c);
+    if (progressive && finiteCeiling > 1) {
+      for (let c = 1; c <= finiteCeiling; c++) cycles.push(c);
     } else {
-      cycles.push(maxOrder);
+      cycles.push(Math.max(1, finiteCeiling));
     }
     return {
-      modeKey: spec ? spec.id : String(maxOrder),
+      modeKey: spec ? spec.id : isUnlimited ? 'unlimited' : String(finiteCeiling),
       maxOrder,
+      finiteCeiling,
+      isUnlimited,
       progressive,
       cycles,
-      label: spec ? spec.label : `${maxOrder}-Gram`,
+      label: spec ? spec.label : isUnlimited ? 'Unlimited N-Grams (1→Full · Exact)' : `${finiteCeiling}-Gram`,
     };
   }
 
@@ -148,7 +161,45 @@
     const windowMatch = /^window-(\d+)$/.exec(segmentMode);
     const windowSize = windowMatch ? Math.max(4, parseInt(windowMatch[1], 10)) : 0;
 
-    if (windowSize > 0) {
+    function buildSegmentEntry(index, rawToks, qToks = null, aToks = null) {
+      const hasQA = Array.isArray(qToks) && qToks.length > 0 && Array.isArray(aToks) && aToks.length > 0;
+      const questionTokens = hasQA ? qToks : rawToks.slice(0, 1);
+      const targetTokens = hasQA ? aToks : rawToks.slice(1);
+      const fullTokens = hasQA ? [...questionTokens, ...targetTokens] : rawToks;
+      return {
+        index,
+        text: formatTokensToText(fullTokens),
+        tokens: fullTokens,
+        questionText: formatTokensToText(questionTokens),
+        questionTokens,
+        targetText: formatTokensToText(targetTokens),
+        targetTokens,
+        hasExplicitQA: hasQA,
+      };
+    }
+
+    // Parse explicit Q->A pairs stored as "question -> answer" in blocks when present
+    if (normalizedBlocks.length === 1 && windowSize === 0) {
+      const rawLines = String(normalizedBlocks[0]).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const qaArrowLines = rawLines.filter((l) => /^.+?\s*(?:->|=>|\t)\s*.+$/.test(l));
+      if (qaArrowLines.length > 0 && qaArrowLines.length === rawLines.length) {
+        for (const ln of qaArrowLines) {
+          if (segments.length >= maxSegments) break;
+          const m = ln.match(/^(.+?)\s*(?:->|=>|\t)\s*(.+)$/);
+          if (m) {
+            const qt = tokenizeWords(m[1]);
+            const at = tokenizeWords(m[2]);
+            if (qt.length >= 1 && at.length >= 1) {
+              segments.push(buildSegmentEntry(segments.length, [...qt, ...at], qt, at));
+            }
+          }
+        }
+      }
+    }
+
+    if (segments.length > 0) {
+      // Skip re-chunking explicit Q->A lines
+    } else if (windowSize > 0) {
       const allTokens = [];
       for (const blk of normalizedBlocks) {
         const toks = tokenizeWords(blk);
@@ -158,42 +209,39 @@
       for (let i = 0; i < allTokens.length - 1 && segments.length < maxSegments; i += stride) {
         const slice = allTokens.slice(i, i + windowSize);
         if (slice.length >= 2) {
-          segments.push({
-            index: segments.length,
-            text: formatTokensToText(slice),
-            tokens: slice,
-          });
+          segments.push(buildSegmentEntry(segments.length, slice));
         }
       }
     } else {
-      // Split by newlines or sentence punctuation while keeping punctuation connected
+      // Split by newlines or sentence punctuation while keeping Q? A. pairs and full sentences intact
       for (const blk of normalizedBlocks) {
-        const rawParts = String(blk)
-          .split(/(?<=[.!?\n])\s+|\r?\n+/)
+        const qaObjStr = String(blk || '').trim();
+        const rawParts = qaObjStr
+          .split(/(?<=[.!\n])\s+|\r?\n+/)
           .map((s) => s.trim())
           .filter(Boolean);
 
         for (const part of rawParts) {
           if (segments.length >= maxSegments) break;
+          const qSplit = part.match(/^(.+?\?)\s+(.+)$/);
+          if (qSplit) {
+            const qt = tokenizeWords(qSplit[1]);
+            const at = tokenizeWords(qSplit[2]);
+            if (qt.length >= 1 && at.length >= 1) {
+              segments.push(buildSegmentEntry(segments.length, [...qt, ...at], qt, at));
+              continue;
+            }
+          }
           const toks = tokenizeWords(part);
           if (toks.length < 2) continue;
 
-          if (toks.length <= 28) {
-            segments.push({
-              index: segments.length,
-              text: formatTokensToText(toks),
-              tokens: toks,
-            });
+          if (toks.length <= 48) {
+            segments.push(buildSegmentEntry(segments.length, toks));
           } else {
-            // Sub-chunk very long sentences cleanly into overlapping 16-word segments
-            for (let i = 0; i < toks.length - 1 && segments.length < maxSegments; i += 14) {
-              const sub = toks.slice(i, i + 16);
+            for (let i = 0; i < toks.length - 1 && segments.length < maxSegments; i += 24) {
+              const sub = toks.slice(i, i + 28);
               if (sub.length >= 2) {
-                segments.push({
-                  index: segments.length,
-                  text: formatTokensToText(sub),
-                  tokens: sub,
-                });
+                segments.push(buildSegmentEntry(segments.length, sub));
               }
             }
           }
@@ -207,11 +255,7 @@
       for (let i = 0; i < toks.length - 1 && segments.length < maxSegments; i += 10) {
         const sub = toks.slice(i, i + 12);
         if (sub.length >= 2) {
-          segments.push({
-            index: segments.length,
-            text: formatTokensToText(sub),
-            tokens: sub,
-          });
+          segments.push(buildSegmentEntry(segments.length, sub));
         }
       }
     }
@@ -241,10 +285,11 @@
   class TokenChatbotModel {
     constructor(options = {}) {
       const plan = resolveNgramCyclePlan(
-        options.orderMode ?? options.maxOrder ?? 'all5',
+        options.orderMode ?? (options.maxOrder === 0 ? 'unlimited' : options.maxOrder) ?? 'unlimited',
         options.progressiveCycles
       );
-      this.maxOrder = plan.maxOrder;
+      this.isUnlimited = Boolean(plan.isUnlimited || options.orderMode === 'unlimited' || options.maxOrder === Number.POSITIVE_INFINITY);
+      this.maxOrder = this.isUnlimited ? Number.POSITIVE_INFINITY : plan.maxOrder;
       this.orderMode = plan.modeKey;
       this.progressiveCycles = plan.progressive;
       this.penaltyRule = PENALTY_PROFILES[options.penaltyRule]?.id || 'standard';
@@ -261,7 +306,7 @@
 
     static createEmptyOrderStats() {
       const stats = {};
-      for (let o = 1; o <= MAX_NGRAM_ORDER; o++) {
+      for (let o = 1; o <= 5; o++) {
         stats[o] = { checks: 0, hits: 0, penalties: 0 };
       }
       return stats;
@@ -313,13 +358,15 @@
 
       const requestedCap = targetOrder
         ? clampNgramOrder(targetOrder)
-        : clampNgramOrder(this.maxOrder);
-      const maxAvail = Math.min(MAX_NGRAM_ORDER, requestedCap, prefixTokens.length);
+        : this.isUnlimited || this.orderMode === 'unlimited'
+          ? prefixTokens.length
+          : clampNgramOrder(this.maxOrder);
+      const maxAvail = Math.min(requestedCap, prefixTokens.length);
       const aggregated = Object.create(null);
       let matchedOrder = 0;
       let matchedTransitions = 0;
 
-      // Track highest order bucket explicitly to boost confident longer-context matches
+      // Track highest order bucket explicitly to boost longer-context matches (up to unlimited words)
       for (let order = maxAvail; order >= 1; order--) {
         const key = this.getContextKey(prefixTokens, order);
         const bucket = key ? this.tables[key] : null;
@@ -337,13 +384,13 @@
         if (!hasPositiveInBucket) continue;
 
         if (order > matchedOrder) matchedOrder = order;
-        // Longer matching context (up to 5 words) dominates shorter contexts cleanly
+        const expOrder = Math.min(order - 1, 14);
         const orderMultiplier =
           strictOrder && targetOrder
             ? order === maxAvail
               ? 12.0
-              : Math.pow(2.4, order - 1) * 0.12
-            : Math.pow(4.0, order - 1);
+              : Math.pow(2.4, expOrder) * 0.12
+            : Math.pow(4.0, expOrder);
 
         for (let i = 0; i < keys.length; i++) {
           const tok = keys[i];
@@ -433,8 +480,10 @@
       const { targetOrder = null, cascadeBelow = true } = stepOptions;
       const requestedOrder = targetOrder
         ? clampNgramOrder(targetOrder)
-        : clampNgramOrder(this.maxOrder);
-      const maxAvail = Math.min(MAX_NGRAM_ORDER, requestedOrder, prefixTokens.length);
+        : this.isUnlimited || this.orderMode === 'unlimited'
+          ? prefixTokens.length
+          : clampNgramOrder(this.maxOrder);
+      const maxAvail = Math.min(requestedOrder, prefixTokens.length);
       const usedPrefix = prefixTokens.slice(prefixTokens.length - maxAvail);
 
       const prof =
@@ -525,7 +574,11 @@
      * Trains an entire segment of tokens sequentially at a target N-gram order (1..5),
      * returning the step log for animated replay or summary.
      */
-    trainSegment(segmentTokens, options = {}) {
+    trainSegment(segmentTokensOrObj, options = {}) {
+      const segObj = Array.isArray(segmentTokensOrObj)
+        ? { tokens: segmentTokensOrObj, questionTokens: segmentTokensOrObj.slice(0, 1), targetTokens: segmentTokensOrObj.slice(1) }
+        : segmentTokensOrObj;
+      const segmentTokens = segObj?.tokens || [];
       const {
         recordSteps = false,
         penaltyRule = null,
@@ -535,7 +588,12 @@
       const steps = recordSteps ? [] : null;
       let segHits = 0;
       let segPenalties = 0;
-      const ctxOrder = targetOrder ? clampNgramOrder(targetOrder) : clampNgramOrder(this.maxOrder);
+      const rawCap = targetOrder
+        ? clampNgramOrder(targetOrder)
+        : this.isUnlimited || this.orderMode === 'unlimited'
+          ? Math.max(1, segmentTokens.length - 1)
+          : clampNgramOrder(this.maxOrder);
+      const ctxOrder = Number.isFinite(rawCap) ? rawCap : Math.max(1, segmentTokens.length - 1);
 
       for (let t = 1; t < segmentTokens.length; t++) {
         const start = Math.max(0, t - ctxOrder);
@@ -553,6 +611,8 @@
               ...res,
               prefixTokens: res.prefixTokens ? res.prefixTokens.slice() : prefix.slice(),
               targetToken: target,
+              questionText: segObj?.questionText || '',
+              expectedSentence: segObj?.targetText || formatTokensToText(segmentTokens.slice(1)),
             });
           }
         }
@@ -568,6 +628,206 @@
     }
 
     /**
+     * Autoregressive "Verify-Until-Exact-Sentence" trainer:
+     * 1. Displays the Question/Seed first, then progressively predicts Word 1, Word 2 (Bigram+),
+     *    Word 3 (Trigram+), ..., Word N (Unlimited N-Grams) up to the complete output sentence.
+     * 2. Penalizes any wrong predicted word and boosts the expected word cleanly, repeating
+     *    rollout verification until all words of the full sentence match accurately (or max passes).
+     */
+    trainSegmentUntilExact(segmentObj, options = {}) {
+      const tokens = Array.isArray(segmentObj) ? segmentObj : segmentObj?.tokens || [];
+      if (tokens.length < 2) {
+        return { exactSentenceMatch: false, passesUsed: 0, chainSteps: [], segHits: 0, segPenalties: 0 };
+      }
+      const qToks = Array.isArray(segmentObj?.questionTokens) && segmentObj.questionTokens.length > 0
+        ? segmentObj.questionTokens
+        : tokens.slice(0, 1);
+      const targetToks = Array.isArray(segmentObj?.targetTokens) && segmentObj.targetTokens.length > 0
+        ? segmentObj.targetTokens
+        : tokens.slice(1);
+      const {
+        penaltyRule = null,
+        maxVerifyPasses = 10,
+        targetOrder = null,
+      } = options;
+
+      let totalHits = 0;
+      let totalPenalties = 0;
+      let passesUsed = 0;
+      let exactSentenceMatch = false;
+      let finalChainSteps = [];
+      let lastGenerated = [];
+
+      for (let pass = 1; pass <= maxVerifyPasses; pass++) {
+        passesUsed = pass;
+        // Phase A: Teach progressive individual Bigram (2), Trigram (3), and Full-Context transitions
+        const effCap = targetOrder && Number.isFinite(Number(targetOrder))
+          ? Number(targetOrder)
+          : this.isUnlimited || this.orderMode === 'unlimited'
+            ? tokens.length - 1
+            : clampNgramOrder(this.maxOrder);
+        if (pass === 1) {
+          const warmupOrders = [2, 3];
+          if (effCap > 3) warmupOrders.push(effCap);
+          for (const ord of warmupOrders) {
+            const ordCap = Math.min(effCap, ord);
+            if (ordCap >= 2) {
+              const rWarm = this.trainSegment(tokens, { targetOrder: ordCap, cascadeBelow: true, penaltyRule });
+              totalHits += rWarm.segHits;
+              totalPenalties += rWarm.segPenalties;
+            }
+          }
+        }
+
+        // Phase B: Autoregressive Rollout from Question -> 1st word -> 2nd (Bigram+) -> 3rd (Trigram+) -> ... -> Nth word
+        const curPrefix = qToks.slice();
+        const generated = [];
+        const chainSteps = [];
+        let allMatched = true;
+
+        for (let i = 0; i < targetToks.length; i++) {
+          const expectedTok = targetToks[i];
+          const winLimit = Math.min(effCap, curPrefix.length);
+          const windowPrefix = curPrefix.slice(curPrefix.length - winLimit);
+          const pred = this.predictNext(windowPrefix);
+          const predictedTok = pred.predictedToken || '';
+          const stepHit = predictedTok === expectedTok;
+          if (!stepHit) allMatched = false;
+
+          if (!stepHit) {
+            const fixStep = this.trainNextTokenStep(windowPrefix, expectedTok, penaltyRule, {
+              targetOrder: winLimit,
+              cascadeBelow: true,
+            });
+            if (fixStep) {
+              if (fixStep.hit) totalHits += 1;
+              else totalPenalties += 1;
+            }
+            curPrefix.push(expectedTok);
+            generated.push(predictedTok || expectedTok);
+          } else {
+            this.trainNextTokenStep(windowPrefix, expectedTok, penaltyRule, {
+              targetOrder: winLimit,
+              cascadeBelow: false,
+            });
+            totalHits += 1;
+            curPrefix.push(expectedTok);
+            generated.push(predictedTok);
+          }
+
+          const usedLen = Math.max(1, windowPrefix.length);
+          const gramTag = usedLen === 1 ? '1-Gram' : usedLen === 2 ? 'Bigram' : usedLen === 3 ? 'Trigram' : `${usedLen}-Gram`;
+          chainSteps.push({
+            stepIndex: i + 1,
+            orderUsed: usedLen,
+            targetOrder: winLimit,
+            gramLabel: gramTag,
+            prefixTokens: windowPrefix.slice(),
+            beforePredicted: predictedTok || '(none)',
+            targetToken: expectedTok,
+            afterPredicted: expectedTok,
+            hit: stepHit,
+            candidates: pred.candidates || [],
+            generatedSoFar: formatTokensToText(generated),
+          });
+        }
+
+        finalChainSteps = chainSteps;
+        lastGenerated = generated;
+        if (allMatched) {
+          exactSentenceMatch = true;
+          break;
+        }
+      }
+
+      return {
+        exactSentenceMatch,
+        passesUsed,
+        questionText: formatTokensToText(qToks),
+        expectedText: formatTokensToText(targetToks),
+        generatedText: formatTokensToText(lastGenerated),
+        chainSteps: finalChainSteps,
+        segHits: totalHits,
+        segPenalties: totalPenalties,
+      };
+    }
+
+    /**
+     * Generates outputs individually with Bigram (2), Trigram (3), and Unlimited N-Grams (1->Full)
+     * plus the exact step-by-step prediction trace for the top display panel.
+     */
+    evaluatePromptWithGrams(promptText, expectedText = '') {
+      const promptTokens = tokenizeWords(promptText);
+      const expectedTokens = tokenizeWords(expectedText);
+      if (promptTokens.length === 0) {
+        return {
+          questionText: '',
+          bigramText: '',
+          trigramText: '',
+          unlimitedText: '',
+          expectedText: formatTokensToText(expectedTokens),
+          exactMatch: false,
+          chainSteps: [],
+          highestOrder: 0,
+        };
+      }
+
+      const rolloutWithOrder = (fixedOrder = null, limitCount = null) => {
+        const capCount = limitCount || (expectedTokens.length > 0 ? expectedTokens.length : DEFAULT_MAX_REPLY_TOKENS);
+        const ctx = promptTokens.slice();
+        const gen = [];
+        const steps = [];
+        let maxOrd = 0;
+
+        for (let i = 0; i < capCount; i++) {
+          const pred = fixedOrder
+            ? this.predictNext(ctx.slice(-fixedOrder), { targetOrder: fixedOrder, strictOrder: true, recentTokens: gen })
+            : this.predictNext(ctx, { recentTokens: gen });
+          if (!pred.predictedToken) break;
+          const tok = pred.predictedToken;
+          gen.push(tok);
+          if ((pred.matchedOrder || 0) > maxOrd) maxOrd = pred.matchedOrder || 0;
+          const expTok = expectedTokens[i] || null;
+          steps.push({
+            stepIndex: i + 1,
+            prefixTokens: ctx.slice(),
+            predictedToken: tok,
+            expectedToken: expTok,
+            hit: expTok ? tok === expTok : true,
+            confidence: pred.confidence,
+            matchedOrder: pred.matchedOrder || Math.min(ctx.length, fixedOrder || ctx.length),
+            candidates: pred.candidates || [],
+            generatedSoFar: formatTokensToText(gen),
+          });
+          ctx.push(tok);
+          if (!expectedTokens.length && (tok === '.' || tok === '!' || tok === '?') && gen.length >= 2) {
+            break;
+          }
+        }
+        return { text: formatTokensToText(gen), tokens: gen, steps, maxOrd };
+      };
+
+      const bi = rolloutWithOrder(2);
+      const tri = rolloutWithOrder(3);
+      const unlim = rolloutWithOrder(this.isUnlimited || this.orderMode === 'unlimited' ? null : clampNgramOrder(this.maxOrder));
+      const exactMatch =
+        expectedTokens.length > 0 &&
+        unlim.tokens.length === expectedTokens.length &&
+        unlim.tokens.every((t, idx) => t === expectedTokens[idx]);
+
+      return {
+        questionText: formatTokensToText(promptTokens),
+        bigramText: bi.text,
+        trigramText: tri.text,
+        unlimitedText: unlim.text,
+        expectedText: formatTokensToText(expectedTokens),
+        exactMatch,
+        chainSteps: unlim.steps,
+        highestOrder: unlim.maxOrd,
+      };
+    }
+
+    /**
      * Manually penalizes a wrong reply token after a prompt and teaches the right next word.
      */
     applyManualPenaltyAndCorrection(promptText, wrongTokenRaw, rightWordRaw) {
@@ -578,14 +838,15 @@
 
       const wrongTok = wrongTokens[0] || '';
       const prof = PENALTY_PROFILES[this.penaltyRule] || PENALTY_PROFILES.standard;
-      const ctxTokens = prefix.slice(-this.maxOrder);
-      const maxAvail = Math.min(this.maxOrder, ctxTokens.length);
+      const winLimit = this.isUnlimited || this.orderMode === 'unlimited' ? UNLIMITED_HARD_SANITY_CAP : clampNgramOrder(this.maxOrder);
+      const ctxTokens = prefix.slice(-winLimit);
+      const maxAvail = Math.min(winLimit, ctxTokens.length);
 
       for (let i = 0; i < rightTokens.length; i++) {
         const target = rightTokens[i];
         this.recordVocab(target);
-        const curPrefix = [...ctxTokens, ...rightTokens.slice(0, i)].slice(-this.maxOrder);
-        const avail = Math.min(this.maxOrder, curPrefix.length);
+        const curPrefix = [...ctxTokens, ...rightTokens.slice(0, i)].slice(-winLimit);
+        const avail = Math.min(winLimit, curPrefix.length);
         for (let order = 1; order <= avail; order++) {
           const key = this.getContextKey(curPrefix, order);
           if (i === 0 && wrongTok && wrongTok !== target) {
@@ -617,7 +878,8 @@
         return { replyText: '', generatedTokens: [] };
       }
 
-      const context = promptTokens.slice(-this.maxOrder);
+      const ctxLimit = this.isUnlimited || this.orderMode === 'unlimited' ? UNLIMITED_HARD_SANITY_CAP : clampNgramOrder(this.maxOrder);
+      const context = promptTokens.slice(-ctxLimit);
       const generated = [];
       const trace = [];
 
@@ -633,7 +895,7 @@
           candidates: pred.candidates,
         });
         context.push(tok);
-        if (context.length > this.maxOrder) {
+        if (context.length > ctxLimit) {
           context.shift();
         }
         // Stop cleanly at end-of-sentence punctuation once at least 1 content word was produced
@@ -654,7 +916,7 @@
     }
 
     getOrderAccuracyPct(order) {
-      const st = this.orderStats?.[clampNgramOrder(order)];
+      const st = this.orderStats?.[Math.max(1, Math.round(Number(order) || 1))];
       if (!st || st.checks <= 0) return 0;
       return Math.round((st.hits / st.checks) * 1000) / 10;
     }
@@ -673,14 +935,14 @@
      * learned transition counts, and per-order N-gram breakdown from the chatbot model.
      */
     getModelSummary(segments = null) {
-      const perOrderTransitions = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      const perOrderTransitions = {};
       const ctxKeys = Object.keys(this.tables);
       let totalTransitions = 0;
       let highestPopulatedOrder = 0;
 
       for (let i = 0; i < ctxKeys.length; i++) {
         const key = ctxKeys[i];
-        const ord = Math.min(MAX_NGRAM_ORDER, Math.max(1, key.split('\u0001').length));
+        const ord = Math.max(1, key.split('\u0001').length);
         const len = Object.keys(this.tables[key]).length;
         if (len > 0) {
           perOrderTransitions[ord] = (perOrderTransitions[ord] || 0) + len;
@@ -693,8 +955,13 @@
         ? segments.reduce((sum, seg) => sum + (Array.isArray(seg?.tokens) ? seg.tokens.length : 0), 0)
         : 0;
 
+      const maxStatKey = Math.max(
+        5,
+        highestPopulatedOrder,
+        ...Object.keys(this.orderStats || {}).map((k) => Number(k) || 0)
+      );
       const perOrder = {};
-      for (let o = 1; o <= MAX_NGRAM_ORDER; o++) {
+      for (let o = 1; o <= maxStatKey; o++) {
         const st = this.orderStats?.[o] || { checks: 0, hits: 0, penalties: 0 };
         perOrder[o] = {
           order: o,
@@ -706,13 +973,17 @@
         };
       }
 
-      const contextWindow = clampNgramOrder(this.maxOrder);
+      const isUnlimitedMode = Boolean(this.isUnlimited || this.orderMode === 'unlimited' || !Number.isFinite(this.maxOrder));
+      const contextWindow = isUnlimitedMode
+        ? Math.max(highestPopulatedOrder, 5)
+        : clampNgramOrder(this.maxOrder);
       return {
         contextWindow,
-        maxCapOrder: MAX_NGRAM_ORDER,
+        isUnlimitedGrams: isUnlimitedMode,
+        maxCapOrder: isUnlimitedMode ? Number.POSITIVE_INFINITY : contextWindow,
         activeLearnedOrder: highestPopulatedOrder,
         progressive: Boolean(this.progressiveCycles),
-        orderMode: this.orderMode || String(contextWindow),
+        orderMode: this.orderMode || (isUnlimitedMode ? 'unlimited' : String(contextWindow)),
         vocabTokens: this.vocabCount,
         segmentTokenCount,
         totalChecks: this.totalChecks,
@@ -725,8 +996,9 @@
 
     exportState() {
       return {
-        kind: 'token-chatbot-v2',
-        maxOrder: this.maxOrder,
+        kind: 'token-chatbot-v3',
+        maxOrder: this.isUnlimited ? 0 : this.maxOrder,
+        isUnlimited: Boolean(this.isUnlimited),
         orderMode: this.orderMode,
         progressiveCycles: this.progressiveCycles,
         penaltyRule: this.penaltyRule,
@@ -743,8 +1015,8 @@
 
     static fromExport(data) {
       const model = new TokenChatbotModel({
-        orderMode: data?.orderMode ?? data?.maxOrder ?? 'all5',
-        maxOrder: data?.maxOrder || 5,
+        orderMode: data?.isUnlimited ? 'unlimited' : (data?.orderMode ?? (data?.maxOrder === 0 ? 'unlimited' : data?.maxOrder) ?? 'unlimited'),
+        maxOrder: data?.isUnlimited || data?.maxOrder === 0 ? Number.POSITIVE_INFINITY : (data?.maxOrder || 5),
         progressiveCycles: data?.progressiveCycles,
         penaltyRule: data?.penaltyRule || 'standard',
       });
@@ -775,9 +1047,10 @@
         }
         if (data.orderStats && typeof data.orderStats === 'object') {
           const stats = TokenChatbotModel.createEmptyOrderStats();
-          for (let o = 1; o <= MAX_NGRAM_ORDER; o++) {
-            const srcSt = data.orderStats[o];
-            if (srcSt && typeof srcSt === 'object') {
+          for (const k of Object.keys(data.orderStats)) {
+            const o = Number(k);
+            const srcSt = data.orderStats[k];
+            if (o >= 1 && srcSt && typeof srcSt === 'object') {
               stats[o] = {
                 checks: Number(srcSt.checks) || 0,
                 hits: Number(srcSt.hits) || 0,

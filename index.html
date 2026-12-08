@@ -639,8 +639,36 @@
           <canvas id="nn-canvas" class="nn-only"></canvas>
         </div>
 
-        <!-- Dedicated Token-Based Chatbot Main Black Screen Stage (Word Animations + Me & Background Chat) -->
+        <!-- Dedicated Token-Based Chatbot Main Black Screen Stage (Top I/O Grams Display + Word Animations + Stream) -->
         <div id="chatbot-stage" class="chatbot-stage chatbot-only" aria-label="Token Prediction and Penalty Animation">
+          <div id="cb-top-io-panel" class="cb-top-io-panel" aria-label="Question Input and N-Gram Full Sentence Verification">
+            <div class="cb-top-question-row">
+              <div class="cb-q-wrap">
+                <span class="top-stat-k">Question / Input</span>
+                <code id="cb-display-question">-</code>
+              </div>
+              <span id="cb-sentence-verify-badge" class="status-badge">Ready</span>
+            </div>
+            <div class="cb-grams-grid">
+              <div class="cb-gram-chip">
+                <span class="top-stat-k">Bigram (2G)</span>
+                <code id="cb-display-bigram">-</code>
+              </div>
+              <div class="cb-gram-chip">
+                <span class="top-stat-k">Trigram (3G)</span>
+                <code id="cb-display-trigram">-</code>
+              </div>
+              <div class="cb-gram-chip cb-gram-chip-wide">
+                <span class="top-stat-k">Generated Output (Unlimited ∞G)</span>
+                <code id="cb-display-generated">-</code>
+              </div>
+              <div class="cb-gram-chip cb-gram-chip-wide">
+                <span class="top-stat-k">Expected Full Sentence</span>
+                <code id="cb-display-expected">-</code>
+              </div>
+            </div>
+          </div>
+
           <div class="chatbot-canvas-wrap">
             <canvas id="chatbot-canvas" class="chatbot-canvas"></canvas>
           </div>
@@ -929,12 +957,13 @@
                 <div class="option-row">
                   <label class="option-label" for="cb-context-order-select">N-Gram Cycle Mode</label>
                   <select id="cb-context-order-select" class="select-input compact-select">
+                    <option value="unlimited" selected>Unlimited N-Grams (1→Full · Exact)</option>
                     <option value="1">1-Gram (Unigram · 1 Word)</option>
                     <option value="2">Bigram (2 Words + Below)</option>
                     <option value="3">Trigram (3 Words + Below)</option>
                     <option value="4">4-Gram (4 Words + Below)</option>
-                    <option value="5">5-Gram (5 Words + Below · Cap)</option>
-                    <option value="all5" selected>All-On 5-Gram (Cycles 1→5 · Best)</option>
+                    <option value="5">5-Gram (5 Words + Below)</option>
+                    <option value="all5">All-On 5-Gram (Cycles 1→5)</option>
                   </select>
                 </div>
 
@@ -977,12 +1006,19 @@
               </div>
 
               <div class="sidebar-section">
-                <label class="section-label" for="cb-chat-input">Me (Input Sentence)</label>
+                <label class="section-label" for="cb-chat-input">Me (Question / Input Sentence)</label>
                 <input
                   id="cb-chat-input"
                   class="text-input"
                   type="text"
                   placeholder="e.g. hi how are"
+                  autocomplete="off"
+                />
+                <input
+                  id="cb-expected-input"
+                  class="text-input"
+                  type="text"
+                  placeholder="Optional: Expected full sentence (verify exact)"
                   autocomplete="off"
                 />
                 <div class="sidebar-actions">

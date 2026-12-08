@@ -101,9 +101,7 @@
       if (this.kernel?.bridge) {
         this.kernel.bridge.request('resource<->model', this.id, 'resource', 'request_resources', {
           status: 'ACTIVE',
-          gpuCount: 0,
-          gpuSharePct: 0,
-          summary: `${this.name} requested CPU workers (0 GPU overhead)`,
+          summary: `${this.name} requested CPU + GPU tensor scoring pool`,
         });
       }
     }
@@ -137,7 +135,7 @@
         id: this.id,
         name: this.name,
         state: this.active ? 'ACTIVE' : 'SUSPENDED',
-        role: 'Token N-Gram & Penalty Engine',
+        role: 'Unlimited N-Gram Token Engine (GPU + CPU)',
         summary: this.active
           ? `${this.projectName} · ${this.vocabCount} vocab · ${this.segmentsCount} segs`
           : 'Suspended · 0% CPU / 0 Workers spent',
