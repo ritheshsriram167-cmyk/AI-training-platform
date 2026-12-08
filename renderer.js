@@ -71,6 +71,102 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
+  // Pre-rendered supersampled circle sprite cache to avoid per-frame gradient shaders
+  const nodeSpriteCache = new Map();
+  let cachedBgWidth = 0;
+  let cachedBgHeight = 0;
+  let cachedBgGrad = null;
+
+  function createOffscreenSpriteCanvas(pxW, pxH) {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      return new OffscreenCanvas(pxW, pxH);
+    }
+    if (typeof document !== 'undefined' && document.createElement) {
+      const c = document.createElement('canvas');
+      c.width = pxW;
+      c.height = pxH;
+      return c;
+    }
+    return null;
+  }
+
+  function getCachedNodeSprite(nodeColor, ringColor, radius, isHighlighted) {
+    const scale = 3;
+    const pad = Math.ceil(isHighlighted ? 7 : 4);
+    const logicalSize = Math.ceil((radius + pad) * 2);
+    const key = `${nodeColor}|${ringColor}|${radius.toFixed(1)}|${isHighlighted ? 1 : 0}`;
+    const existing = nodeSpriteCache.get(key);
+    if (existing) return existing;
+
+    const canvas = createOffscreenSpriteCanvas(logicalSize * scale, logicalSize * scale);
+    if (!canvas) return null;
+    const sctx = canvas.getContext('2d');
+    if (!sctx) return null;
+
+    if (nodeSpriteCache.size >= 48) {
+      nodeSpriteCache.clear();
+    }
+
+    sctx.setTransform(scale, 0, 0, scale, 0, 0);
+    sctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in sctx) sctx.imageSmoothingQuality = 'high';
+    sctx.lineCap = 'round';
+    sctx.lineJoin = 'round';
+
+    const cx = logicalSize / 2;
+    const cy = logicalSize / 2;
+    const rimWidth = isHighlighted
+      ? Math.max(2.6, Math.min(3.4, radius * 0.24))
+      : Math.max(1.75, Math.min(2.75, radius * 0.19));
+
+    // Soft ambient halo
+    sctx.beginPath();
+    sctx.arc(cx, cy, radius + (isHighlighted ? 4.2 : 1.6), 0, Math.PI * 2);
+    sctx.fillStyle = hexToRgba(ringColor, isHighlighted ? 0.22 : 0.08);
+    sctx.fill();
+
+    // Smooth dark translucent core
+    if (typeof sctx.createRadialGradient === 'function') {
+      const coreGrad = sctx.createRadialGradient(
+        cx - radius * 0.25,
+        cy - radius * 0.28,
+        Math.max(1, radius * 0.12),
+        cx,
+        cy,
+        radius
+      );
+      coreGrad.addColorStop(0, hexToRgba(nodeColor, 0.22));
+      coreGrad.addColorStop(0.55, '#0b0d14');
+      coreGrad.addColorStop(1, '#06070b');
+      sctx.fillStyle = coreGrad;
+    } else {
+      sctx.fillStyle = '#090b12';
+    }
+    sctx.beginPath();
+    sctx.arc(cx, cy, Math.max(1, radius - rimWidth * 0.25), 0, Math.PI * 2);
+    sctx.fill();
+
+    // Smooth perimeter stroke
+    sctx.beginPath();
+    sctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    sctx.strokeStyle = ringColor;
+    sctx.lineWidth = rimWidth;
+    sctx.stroke();
+
+    // Subtle specular highlight arc
+    if (radius >= 8) {
+      sctx.beginPath();
+      sctx.arc(cx, cy, Math.max(1, radius - rimWidth * 0.72), -Math.PI * 0.8, -Math.PI * 0.2);
+      sctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      sctx.lineWidth = 0.9;
+      sctx.stroke();
+    }
+
+    const entry = { canvas, size: logicalSize, half: logicalSize / 2 };
+    nodeSpriteCache.set(key, entry);
+    return entry;
+  }
+
   function drawRoundedRectPath(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -130,17 +226,21 @@
     ctx.lineJoin = 'round';
 
     if (typeof ctx.createRadialGradient === 'function') {
-      const bgGrad = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.45,
-        Math.min(width, height) * 0.08,
-        width * 0.5,
-        height * 0.5,
-        Math.max(width, height) * 0.78
-      );
-      bgGrad.addColorStop(0, '#090b11');
-      bgGrad.addColorStop(1, '#020204');
-      ctx.fillStyle = bgGrad;
+      if (!cachedBgGrad || cachedBgWidth !== width || cachedBgHeight !== height) {
+        cachedBgWidth = width;
+        cachedBgHeight = height;
+        cachedBgGrad = ctx.createRadialGradient(
+          width * 0.5,
+          height * 0.45,
+          Math.min(width, height) * 0.08,
+          width * 0.5,
+          height * 0.5,
+          Math.max(width, height) * 0.78
+        );
+        cachedBgGrad.addColorStop(0, '#090b11');
+        cachedBgGrad.addColorStop(1, '#020204');
+      }
+      ctx.fillStyle = cachedBgGrad;
     } else {
       ctx.fillStyle = '#05060a';
     }
@@ -294,55 +394,59 @@
         const isHovered = hoverNode && hoverNode.layer === l && hoverNode.index === actualIdx;
         const isPulsed = activeLayerPulse && activeLayerPulse.layer === l;
         const ringColor = isPulsed ? activeLayerPulse.color : node.color;
-        const rimWidth = isHovered || isPulsed
-          ? Math.max(2.6, Math.min(3.4, radius * 0.24))
-          : Math.max(1.75, Math.min(2.75, radius * 0.19));
+        const sprite = typeof ctx.drawImage === 'function'
+          ? getCachedNodeSprite(node.color, ringColor, radius, isHovered || isPulsed)
+          : null;
 
-        ctx.save();
-        // Soft ambient glow halo behind node perimeter
-        ctx.beginPath();
-        ctx.arc(nx, ny, radius + (isHovered || isPulsed ? 4.2 : 1.6), 0, Math.PI * 2);
-        ctx.fillStyle = hexToRgba(ringColor, isHovered || isPulsed ? 0.2 : 0.08);
-        ctx.fill();
-
-        // Smooth dark translucent interior fills cleanly so edges terminate at the circle boundary
-        if (typeof ctx.createRadialGradient === 'function') {
-          const coreGrad = ctx.createRadialGradient(
-            nx - radius * 0.25,
-            ny - radius * 0.28,
-            Math.max(1, radius * 0.12),
-            nx,
-            ny,
-            radius
-          );
-          coreGrad.addColorStop(0, hexToRgba(node.color, 0.22));
-          coreGrad.addColorStop(0.55, '#0b0d14');
-          coreGrad.addColorStop(1, '#06070b');
-          ctx.fillStyle = coreGrad;
+        if (sprite) {
+          ctx.drawImage(sprite.canvas, nx - sprite.half, ny - sprite.half, sprite.size, sprite.size);
         } else {
-          ctx.fillStyle = '#090b12';
-        }
-        ctx.beginPath();
-        ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.25), 0, Math.PI * 2);
-        ctx.fill();
+          const rimWidth = isHovered || isPulsed
+            ? Math.max(2.6, Math.min(3.4, radius * 0.24))
+            : Math.max(1.75, Math.min(2.75, radius * 0.19));
 
-        // Precision outer anti-aliased circle stroke
-        ctx.beginPath();
-        ctx.arc(nx, ny, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = ringColor;
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = rimWidth;
-        ctx.stroke();
-
-        // Subtle inner highlight arc for smooth studio finish
-        if (radius >= 8) {
+          ctx.save();
           ctx.beginPath();
-          ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.72), -Math.PI * 0.8, -Math.PI * 0.2);
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-          ctx.lineWidth = 0.9;
+          ctx.arc(nx, ny, radius + (isHovered || isPulsed ? 4.2 : 1.6), 0, Math.PI * 2);
+          ctx.fillStyle = hexToRgba(ringColor, isHovered || isPulsed ? 0.2 : 0.08);
+          ctx.fill();
+
+          if (typeof ctx.createRadialGradient === 'function') {
+            const coreGrad = ctx.createRadialGradient(
+              nx - radius * 0.25,
+              ny - radius * 0.28,
+              Math.max(1, radius * 0.12),
+              nx,
+              ny,
+              radius
+            );
+            coreGrad.addColorStop(0, hexToRgba(node.color, 0.22));
+            coreGrad.addColorStop(0.55, '#0b0d14');
+            coreGrad.addColorStop(1, '#06070b');
+            ctx.fillStyle = coreGrad;
+          } else {
+            ctx.fillStyle = '#090b12';
+          }
+          ctx.beginPath();
+          ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.25), 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(nx, ny, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = ringColor;
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = rimWidth;
           ctx.stroke();
+
+          if (radius >= 8) {
+            ctx.beginPath();
+            ctx.arc(nx, ny, Math.max(1, radius - rimWidth * 0.72), -Math.PI * 0.8, -Math.PI * 0.2);
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+          }
+          ctx.restore();
         }
-        ctx.restore();
 
         if (showWeightsBias && l > 0 && radius >= 8 && biases && biases[l - 1]) {
           const b = biases[l - 1][actualIdx] ?? 0;
@@ -390,6 +494,7 @@
       minWidth = 84,
       padY = 20,
       padX = 32,
+      stageWidth = 0,
     } = opts;
 
     const x = Math.round(cx);
@@ -435,11 +540,29 @@
     }
 
     if (tagText) {
-      ctx.font = `700 11px "JetBrains Mono", Consolas, monospace`;
+      let tagFont = 11;
+      ctx.font = `700 ${tagFont}px "JetBrains Mono", Consolas, monospace`;
+      let tagW = ctx.measureText(tagText).width;
+      const maxTagAvail = stageWidth > 40 ? stageWidth - 20 : 0;
+      if (maxTagAvail > 0 && tagW > maxTagAvail) {
+        tagFont = Math.max(8, Math.floor((tagFont * maxTagAvail) / tagW));
+        ctx.font = `700 ${tagFont}px "JetBrains Mono", Consolas, monospace`;
+        tagW = ctx.measureText(tagText).width;
+      }
+      let tagX = x;
+      if (stageWidth > 40) {
+        const minCenterX = Math.ceil(tagW / 2) + 10;
+        const maxCenterX = Math.floor(stageWidth - tagW / 2) - 10;
+        if (minCenterX <= maxCenterX) {
+          tagX = Math.max(minCenterX, Math.min(maxCenterX, x));
+        } else {
+          tagX = Math.round(stageWidth / 2);
+        }
+      }
       ctx.fillStyle = tagColor;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText(tagText, x, Math.round(top - 8));
+      ctx.fillText(tagText, tagX, Math.round(top - 8));
     }
 
     ctx.restore();
@@ -498,6 +621,7 @@
         tagText: 'NO NEURAL NETWORK · WORD TOKEN PREDICTION + PENALTY',
         tagColor: '#aeaeb2',
         highlight: true,
+        stageWidth: width,
       });
       return;
     }
@@ -509,8 +633,8 @@
     const phase = anim ? anim.phase : step.hit === false ? 'idle_corrected' : 'idle_hit';
     const elapsed = anim ? Math.max(0, (now || performance.now()) - (anim.localStartTime || 0)) : 0;
 
-    const leftCenterX = Math.round(Math.max(115, width * 0.25));
-    const rightCenterX = Math.round(Math.min(width - 125, width * 0.74));
+    const leftCenterX = Math.round(Math.max(66, Math.min(130, width * 0.24)));
+    const rightCenterX = Math.round(Math.min(width - 72, Math.max(leftCenterX + 150, width * 0.76)));
     const centerY = Math.round(Math.max(122, height * 0.43));
 
     // Draw Context Words (capped up to 5 previous words) as razor-sharp word chips on the left
@@ -566,6 +690,7 @@
         tagColor: '#ffd60a',
         highlight: true,
         minWidth: 118,
+        stageWidth: width,
       });
     } else if (phase === 'penalize') {
       rightBox = drawSharpWordPill(ctx, rightCenterX, centerY, beforeWord, {
@@ -578,6 +703,7 @@
         strikeThrough: true,
         highlight: true,
         minWidth: 118,
+        stageWidth: width,
       });
     } else {
       const tagLabel =
@@ -593,6 +719,7 @@
         tagColor: '#30d158',
         highlight: true,
         minWidth: 118,
+        stageWidth: width,
       });
     }
 

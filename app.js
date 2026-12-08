@@ -417,20 +417,40 @@
   function createComputePool(initialAllocation) {
     let alloc = initialAllocation;
     let workerCount = Math.max(1, alloc.trainingCores || 1);
+    let offloadCount = alloc.offloadEnabled ? Math.max(0, alloc.offloadCores || 0) : 0;
     let workers = [];
     let workerAvailable = false;
     let nextMsgId = 1;
     let rrIndex = 0;
+    let offloadRrIndex = 0;
     const pending = new Map();
     const busyWorkers = new Set();
     const OFFLOAD_TASKS = new Set(['parse_file', 'encode_shard', 'chatbot_segment']);
     const activeFallbackTasks = new Map();
     let fallbackTaskSeq = 1;
+    let notifyCooldownTimer = 0;
+    let lastNotifyMs = 0;
 
-    function notifyLaneActivity() {
+    function flushLaneActivity() {
+      notifyCooldownTimer = 0;
+      lastNotifyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       renderWorkerCoreLanes(busyWorkers);
       if (typeof renderLiveTelemetryBars === 'function') {
         renderLiveTelemetryBars();
+      }
+    }
+
+    function notifyLaneActivity() {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsed = now - lastNotifyMs;
+      if (elapsed >= 150) {
+        if (notifyCooldownTimer) {
+          clearTimeout(notifyCooldownTimer);
+          notifyCooldownTimer = 0;
+        }
+        flushLaneActivity();
+      } else if (!notifyCooldownTimer) {
+        notifyCooldownTimer = setTimeout(flushLaneActivity, Math.max(24, 150 - elapsed));
       }
     }
 
@@ -486,7 +506,9 @@
       if (typeof Worker === 'undefined') return false;
       try {
         workerCount = Math.max(1, alloc.trainingCores || 1);
-        for (let i = 0; i < workerCount; i++) {
+        offloadCount = alloc.offloadEnabled ? Math.max(0, alloc.offloadCores || 0) : 0;
+        const desiredTotal = workerCount + offloadCount;
+        for (let i = 0; i < desiredTotal; i++) {
           workers.push(createOneWorker(i));
         }
         workerAvailable = workers.length > 0;
@@ -516,13 +538,14 @@
 
     function resizeAllocation(newAllocation) {
       alloc = newAllocation;
-      const desired = Math.max(1, newAllocation.trainingCores || 1);
+      workerCount = Math.max(1, newAllocation.trainingCores || 1);
+      offloadCount = newAllocation.offloadEnabled ? Math.max(0, newAllocation.offloadCores || 0) : 0;
+      const desired = workerCount + offloadCount;
       if (typeof Worker === 'undefined') return;
       try {
         while (workers.length < desired) {
           workers.push(createOneWorker(workers.length));
         }
-        workerCount = desired;
         workerAvailable = workers.length > 0;
         notifyLaneActivity();
       } catch (_) {}
@@ -828,11 +851,18 @@
           notifyLaneActivity();
         }
       }
-      const poolLimit = Math.max(1, Math.min(workers.length, workerCount || workers.length));
-      const wIdx =
-        workerIdxOverride !== null
-          ? workerIdxOverride % poolLimit
-          : rrIndex++ % poolLimit;
+      const trainLimit = Math.max(1, Math.min(workers.length, workerCount || workers.length));
+      const isOffload = OFFLOAD_TASKS.has(task);
+      let wIdx;
+      if (isOffload && offloadCount > 0 && workers.length > trainLimit && workerIdxOverride === null) {
+        const offAvail = Math.min(offloadCount, workers.length - trainLimit);
+        wIdx = trainLimit + (offloadRrIndex++ % Math.max(1, offAvail));
+      } else {
+        wIdx =
+          workerIdxOverride !== null
+            ? workerIdxOverride % trainLimit
+            : rrIndex++ % trainLimit;
+      }
       const worker = workers[wIdx];
       const id = nextMsgId++;
 
@@ -1321,6 +1351,14 @@
 
   let serverEnvReachable = true;
 
+  function scheduleTelemetryRefresh() {
+    if (scheduleTelemetryRefresh._timer) return;
+    scheduleTelemetryRefresh._timer = setTimeout(() => {
+      scheduleTelemetryRefresh._timer = 0;
+      renderLiveTelemetryBars();
+    }, 140);
+  }
+
   function applyFlowBar(textEl, barEl, pctValue, displayText = null, baseClass = '') {
     const clamped = Math.max(0, Math.min(100, Number(pctValue) || 0));
     if (textEl) {
@@ -1430,49 +1468,60 @@
     applyFlowBar(memVramVal, memVramBar, vramPct, vramText, 'flow-fill-purple');
     applyFlowBar(memRamVal, memRamBar, ramPct, ramText, 'flow-fill-green');
 
-    // Apply Per-GPU Flow Bars (GPU 1, GPU 2, ...)
+    // Apply Per-GPU Flow Bars in-place without DOM teardown/rebuild thrashing
     if (perGpuBarsList) {
-      perGpuBarsList.innerHTML = '';
       const gpuList = Array.isArray(a.gpus) ? a.gpus : [];
-      if (gpuList.length === 0) {
-        const note = document.createElement('div');
-        note.className = 'muted-note';
-        note.textContent = 'No GPU adapter reported — enable WebGPU/WebGL2 below';
-        perGpuBarsList.appendChild(note);
-      } else {
+      const gpuSig = `${gpuList.length}:${gpuList.map((g, idx) => `${g.index ?? idx}|${g.name || ''}`).join(';')}`;
+      if (perGpuBarsList._gpuSig !== gpuSig) {
+        perGpuBarsList._gpuSig = gpuSig;
+        perGpuBarsList._gpuCards = [];
+        perGpuBarsList.innerHTML = '';
+        if (gpuList.length === 0) {
+          const note = document.createElement('div');
+          note.className = 'muted-note';
+          note.textContent = 'No GPU adapter reported — enable WebGPU/WebGL2 below';
+          perGpuBarsList.appendChild(note);
+        } else {
+          for (let i = 0; i < gpuList.length; i++) {
+            const g = gpuList[i];
+            const card = document.createElement('div');
+            card.className = 'gpu-bar-card';
+
+            const compRow = document.createElement('div');
+            compRow.className = 'cap-label-line';
+            const cLbl = document.createElement('span');
+            cLbl.textContent = `GPU ${i + 1} (${g.name})`;
+            cLbl.title = cLbl.textContent;
+            const cVal = document.createElement('code');
+            compRow.appendChild(cLbl);
+            compRow.appendChild(cVal);
+
+            const cTrack = document.createElement('div');
+            cTrack.className = 'flow-track';
+            const cFill = document.createElement('div');
+            cTrack.appendChild(cFill);
+
+            card.appendChild(compRow);
+            card.appendChild(cTrack);
+            perGpuBarsList.appendChild(card);
+            perGpuBarsList._gpuCards.push({ cVal, cFill });
+          }
+        }
+      }
+      if (gpuList.length > 0 && Array.isArray(perGpuBarsList._gpuCards)) {
         for (let i = 0; i < gpuList.length; i++) {
           const g = gpuList[i];
-          const card = document.createElement('div');
-          card.className = 'gpu-bar-card';
-
+          const refs = perGpuBarsList._gpuCards[i];
+          if (!refs) continue;
           const gTotal = Number(g.vramTotalMB) || 0;
           const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? Math.min(gTotal, vramUsedMB) : 0;
           const enginePct = Array.isArray(gpuMetrics.perGpuLoadPct) ? Number(gpuMetrics.perGpuLoadPct[i]) || 0 : 0;
           const isSelected = GPUEngine ? GPUEngine.isGpuTargeted(i) : true;
           const trainFallback = isAnimActive && gpuConfig.enabled && isSelected ? 52 : 0;
           const gCompPct = Math.min(100, Math.round(Math.max(Number(g.computePct) || 0, enginePct, trainFallback)));
-
-          const compRow = document.createElement('div');
-          compRow.className = 'cap-label-line';
-          const cLbl = document.createElement('span');
-          cLbl.textContent = `GPU ${i + 1} (${g.name})`;
-          cLbl.title = cLbl.textContent;
-          const cVal = document.createElement('code');
           const vramPart = gTotal > 0 ? ` · ${gUsed}/${gTotal}MB` : '';
           const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : '';
-          cVal.textContent = `${gCompPct}%${vramPart}${statePart}`;
-          compRow.appendChild(cLbl);
-          compRow.appendChild(cVal);
-
-          const cTrack = document.createElement('div');
-          cTrack.className = 'flow-track';
-          const cFill = document.createElement('div');
-          applyFlowBar(null, cFill, gCompPct, null, 'flow-fill-blue');
-          cTrack.appendChild(cFill);
-
-          card.appendChild(compRow);
-          card.appendChild(cTrack);
-          perGpuBarsList.appendChild(card);
+          applyFlowBar(refs.cVal, refs.cFill, gCompPct, `${gCompPct}%${vramPart}${statePart}`, 'flow-fill-blue');
         }
       }
     }
@@ -1586,8 +1635,14 @@
     return txt.length > 52 ? `${txt.slice(0, 49)}...` : txt;
   }
 
-  /** Probes Python server /api/env (Kaggle/Colab/Local) + WebGL/WebGPU + navigator.storage. */
+  let cachedBrowserHwProbe = null;
+  let envScanInFlight = false;
+
+  /** Probes Python server /api/env (Kaggle/Colab/Local) + cached browser WebGL/WebGPU info. */
   async function scanCloudAndBrowserEnvironment(silentPoll = false) {
+    if (envScanInFlight && silentPoll) return computeAllocation;
+    envScanInFlight = true;
+    try {
     let totalCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
     let envName = 'Browser Static Runtime';
     let isCloud = false;
@@ -1597,58 +1652,67 @@
     let memoryTotalMB = typeof navigator !== 'undefined' && navigator.deviceMemory ? Math.round(navigator.deviceMemory * 1024) : 0;
     let memoryFreeMB = 0;
     let memoryUsedMB = 0;
-    let gpu = { available: false, count: 0, name: 'Checking WebGL...', vramTotalMB: 0, vramUsedMB: 0, vramFreeMB: 0, vramPct: 0, computePct: 0, gpuCores: 0, gpus: [] };
-    let storage = { freeBytes: 0, totalBytes: 0 };
 
-    // 1. Detect GPU name via WebGL debug renderer
-    try {
-      const glCanvas = document.createElement('canvas');
-      const gl = glCanvas.getContext('webgl') || glCanvas.getContext('experimental-webgl');
-      if (gl) {
-        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-        if (dbg) {
-          const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
-          if (renderer) {
-            gpu.name = extractCleanGpuName(renderer);
-            if (!/swiftshader|llvmpipe|software|checking/i.test(gpu.name)) {
-              gpu.available = true;
-              gpu.count = 1;
+    // Cache WebGL/WebGPU probe once per session so 3s polling never allocates GPU contexts
+    if (!cachedBrowserHwProbe || !silentPoll) {
+      let gpu = { available: false, count: 0, name: 'Checking WebGL...', vramTotalMB: 0, vramUsedMB: 0, vramFreeMB: 0, vramPct: 0, computePct: 0, gpuCores: 0, gpus: [] };
+      let storage = { freeBytes: 0, totalBytes: 0 };
+
+      try {
+        const glCanvas = document.createElement('canvas');
+        const gl = glCanvas.getContext('webgl') || glCanvas.getContext('experimental-webgl');
+        if (gl) {
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          if (dbg) {
+            const renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+            if (renderer) {
+              gpu.name = extractCleanGpuName(renderer);
+              if (!/swiftshader|llvmpipe|software|checking/i.test(gpu.name)) {
+                gpu.available = true;
+                gpu.count = 1;
+              }
             }
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
 
-    // 2. Check WebGPU limits if supported
-    try {
-      if (typeof navigator !== 'undefined' && navigator.gpu?.requestAdapter) {
-        const adapter = await navigator.gpu.requestAdapter();
-        if (adapter) {
-          gpu.available = true;
-          gpu.count = 1;
-          if (adapter.limits?.maxBufferSize) {
-            gpu.vramTotalMB = Math.round(adapter.limits.maxBufferSize / (1024 * 1024));
+      try {
+        if (typeof navigator !== 'undefined' && navigator.gpu?.requestAdapter) {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (adapter) {
+            gpu.available = true;
+            gpu.count = 1;
+            if (adapter.limits?.maxBufferSize) {
+              gpu.vramTotalMB = Math.round(adapter.limits.maxBufferSize / (1024 * 1024));
+            }
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
 
-    // 3. Browser storage estimate
-    try {
-      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-        const est = await navigator.storage.estimate();
-        if (est?.quota) {
-          storage.totalBytes = Number(est.quota) || 0;
-          storage.freeBytes = Math.max(0, (Number(est.quota) || 0) - (Number(est.usage) || 0));
+      try {
+        if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+          const est = await navigator.storage.estimate();
+          if (est?.quota) {
+            storage.totalBytes = Number(est.quota) || 0;
+            storage.freeBytes = Math.max(0, (Number(est.quota) || 0) - (Number(est.usage) || 0));
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+
+      cachedBrowserHwProbe = { gpu, storage };
+    }
+
+    let gpu = {
+      ...cachedBrowserHwProbe.gpu,
+      gpus: Array.isArray(cachedBrowserHwProbe.gpu.gpus) ? cachedBrowserHwProbe.gpu.gpus.map((g) => ({ ...g })) : [],
+    };
+    let storage = { ...cachedBrowserHwProbe.storage };
 
     // 4. Query Python server /api/env if launched on Kaggle/Cloud/Local server.py
     if (serverEnvReachable || !silentPoll) {
       try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = ctrl ? setTimeout(() => ctrl.abort(), 1800) : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
         const resp = await fetch('api/env', ctrl ? { signal: ctrl.signal } : undefined);
         if (timer) clearTimeout(timer);
         if (resp.ok) {
@@ -1723,6 +1787,9 @@
       renderEnvironmentScannerUI();
     }
     return computeAllocation;
+    } finally {
+      envScanInFlight = false;
+    }
   }
 
   // =========================================================================
@@ -4814,9 +4881,29 @@
           return;
         }
 
-        // Training Forward -> Backward transition
+        // Decoupled Max-Speed Training handles compute in background; Animation runs at fixed calm rate.
         anim.phase = 'backward';
         anim.startTime = now;
+        if (anim.type === 'train' && anim.decoupled) {
+          const curPair = anim.samplePair || anim.queue[anim.bgQIdx || anim.qIdx || 0];
+          if (curPair) {
+            const pct = Math.round(((anim.syncedCompleted || 0) / Math.max(1, anim.queue.length)) * 100);
+            showPredictionResult(
+              {
+                modeLabel: `Training ${Math.min(anim.queue.length, (anim.syncedCompleted || 0) + 1)} / ${anim.queue.length} (${pct}%)`,
+                predictedLabel: `"${curPair.inputRaw}" → "${curPair.outputRaw}"`,
+                rawVector: roundVec(proj.network.forward(curPair.inputVec).output, 3),
+                hasExpected: false,
+                isCorrect: null,
+                note: `Max-Speed Background (${computePool.activeWorkerCount} Workers · ${anim.bgCyclesDone || 0} cycles) · Fixed Calm Anim`,
+              },
+              false
+            );
+          }
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
 
         if (anim.mode === 'interactive') {
           const curPair = anim.queue[anim.qIdx];
@@ -4922,7 +5009,33 @@
     } else if (anim.phase === 'backward') {
       if (elapsed >= anim.backwardDur) {
         if (anim.type === 'auto_adjust') {
-          if (anim.workerPending) {
+          if (anim.type === 'train' && anim.decoupled) {
+          if (anim.backgroundDone) {
+            completeTrainingAndContinue(proj, anim, now);
+            return;
+          }
+          anim.visualCycle = (anim.visualCycle || 0) + 1;
+          anim.qIdx = Math.min(anim.queue.length - 1, Math.max(0, anim.bgQIdx || 0));
+          anim.phase = 'forward';
+          anim.startTime = now;
+          const displayPair = anim.samplePair || anim.queue[anim.qIdx];
+          const pct = Math.round(((anim.syncedCompleted || 0) / Math.max(1, anim.queue.length)) * 100);
+          if (displayPair) {
+            applyActiveQuestionToSidebar(
+              proj,
+              displayPair,
+              anim.qIdx,
+              anim.queue.length,
+              'train',
+              `Max-Speed Train ${pct}% (${anim.bgCyclesDone || 0} cycles) · Slow Fixed Anim`
+            );
+          }
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        if (anim.workerPending) {
             drawNetwork(now);
             requestAnimationFrame(runAnimationLoop);
             return;
@@ -4950,6 +5063,32 @@
           } else {
             finalizeAutoAdjustTraining(proj, anim, now);
             return;
+          }
+          drawNetwork(now);
+          requestAnimationFrame(runAnimationLoop);
+          return;
+        }
+
+        if (anim.type === 'train' && anim.decoupled) {
+          if (anim.backgroundDone) {
+            completeTrainingAndContinue(proj, anim, now);
+            return;
+          }
+          anim.visualCycle = (anim.visualCycle || 0) + 1;
+          anim.qIdx = Math.min(anim.queue.length - 1, Math.max(0, anim.bgQIdx || 0));
+          anim.phase = 'forward';
+          anim.startTime = now;
+          const displayPair = anim.samplePair || anim.queue[anim.qIdx];
+          const pct = Math.round(((anim.syncedCompleted || 0) / Math.max(1, anim.queue.length)) * 100);
+          if (displayPair) {
+            applyActiveQuestionToSidebar(
+              proj,
+              displayPair,
+              anim.qIdx,
+              anim.queue.length,
+              'train',
+              `Max-Speed Train ${pct}% (${anim.bgCyclesDone || 0} cycles) · Slow Fixed Anim`
+            );
           }
           drawNetwork(now);
           requestAnimationFrame(runAnimationLoop);
@@ -5191,120 +5330,304 @@
     drawChatbotCanvas();
   }
 
-  /** Animates Predict -> Red Penalize Back (if wrong) -> Green Correct Word Forward on Chatbot canvas. */
-  function runChatbotAnimTick(proj, anim, now) {
-    const elapsed = now - anim.startTime;
-    const unit = anim.units[anim.unitIdx];
-    if (!unit) {
-      finalizeChatbotTraining(proj, anim);
+  /** Runs background NN training continuously at max hardware speed decoupled from calm animation. */
+  async function runMaxSpeedNnBackgroundLoop(proj, anim) {
+    const queue = anim.queue || [];
+    const total = queue.length;
+    if (total === 0) {
+      anim.backgroundDone = true;
       return;
     }
+    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
 
-    if (anim.phase === 'predict') {
-      if (elapsed >= anim.predictDur && !anim.workerPending) {
-        if (anim.mode === 'word_step') {
-          const stepRes = proj.chatbotModel.trainNextTokenStep(
-            unit.prefixTokens,
-            unit.targetToken,
-            proj.chatbotPenaltyRule,
-            {
-              targetOrder: unit.targetOrder,
-              cascadeBelow: unit.cascadeBelow !== false,
-            }
+    try {
+      if (total === 1) {
+        const curPair = queue[0];
+        anim.samplePair = curPair;
+        const res = await computePool.runTask('train_question', {
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          adamState: proj.network.exportAdamState(),
+          curPair,
+          replayPairs: anim.priorReplay || [],
+          epochs: 90,
+        });
+        if (!state.anim || state.anim !== anim) return;
+        applyWorkerNetworkState(proj, res);
+        anim.latestMse = res.mse;
+        anim.syncedCompleted = 1;
+        anim.bgQIdx = 0;
+        anim.bgCyclesDone = 1;
+        proj.trainingProgress = { mode: anim.mode, qIdx: 0, total: 1, processedCount: 1, mse: res.mse };
+        updateSyncedCompletionUI(1, 1);
+        updateResumeButtonsUI(proj);
+        recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+        renderSidebarOutputChart(proj);
+        anim.backgroundDone = true;
+        return;
+      }
+
+      let cursor = Math.max(0, anim.syncedCompleted || 0);
+      if (cursor >= total) cursor = 0;
+      const throughputBatch = Math.min(256, Math.max(16, Math.ceil(total / 12)));
+      let lastUiFlushAt = 0;
+      let batchSeq = 0;
+
+      while (cursor < total) {
+        if (!state.anim || state.anim !== anim) return;
+        const batchEnd = Math.min(total, cursor + throughputBatch);
+        const curBatch = queue.slice(cursor, batchEnd);
+        let replayPairs = selectBoundedReplay(queue, cursor, 8, 12);
+        if (anim.priorReplay && anim.priorReplay.length > 0) {
+          replayPairs = replayPairs.concat(anim.priorReplay.slice(0, 8));
+        }
+        const combinedBatch = curBatch.concat(replayPairs);
+
+        if (GPUEngine?.getConfig().enabled && batchSeq % 3 === 0) {
+          GPUEngine.runTrainingKernel(1.4).catch(() => {});
+        }
+        batchSeq += 1;
+
+        for (let sub = 0; sub < 4; sub++) {
+          if (!state.anim || state.anim !== anim) return;
+          const shardResults = await computePool.runShards(
+            'compute_grad_shard',
+            combinedBatch,
+            (shardPairs) => ({
+              layerSizes: proj.network.layerSizes.slice(),
+              precisionBits: proj.precisionBits,
+              masterWeights: proj.network.masterWeights,
+              masterBiases: proj.network.masterBiases,
+              shardPairs,
+            })
           );
-          if (stepRes) {
-            anim.currentStep = stepRes;
-            proj.chatbotLastStep = stepRes;
-            if (!stepRes.hit) anim.penalizedSegs.add(unit.segIdx);
+          if (!state.anim || state.anim !== anim) return;
+          const { sumW, sumB, totalMse, totalCount } = sumWorkerGradientShards(shardResults);
+          if (sumW && totalCount > 0) {
+            proj.network.applyAccumulatedGradients(sumW, sumB, totalCount, 0.055, sub < 3);
+            anim.latestMse = totalMse / totalCount;
           }
-          anim.completedUnit = true;
-          anim.phase = stepRes && !stepRes.hit ? 'penalize' : 'correct';
-          anim.startTime = now;
-        } else if (anim.mode === 'segment_step') {
-          const res = proj.chatbotModel.trainSegment(unit.tokens, {
-            recordSteps: true,
-            penaltyRule: proj.chatbotPenaltyRule,
-            targetOrder: unit.targetOrder,
-            cascadeBelow: unit.cascadeBelow !== false,
+          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+        }
+
+        cursor = batchEnd;
+        anim.syncedCompleted = batchEnd;
+        anim.bgQIdx = batchEnd < total ? batchEnd : total - 1;
+        anim.samplePair = curBatch[curBatch.length - 1] || queue[anim.bgQIdx];
+        proj.trainingProgress = {
+          mode: anim.mode,
+          qIdx: anim.bgQIdx,
+          total,
+          processedCount: batchEnd,
+          mse: anim.latestMse,
+        };
+
+        const nowMs = performance.now();
+        if (nowMs - lastUiFlushAt >= 200 || batchEnd >= total) {
+          lastUiFlushAt = nowMs;
+          state.renderRevision += 1;
+          updateSyncedCompletionUI(batchEnd, total);
+          updateResumeButtonsUI(proj);
+          if (!Array.isArray(proj.epochHistory)) proj.epochHistory = [];
+          const stepSpan = Math.max(1, Math.floor(total / 8));
+          if (batchEnd - (anim.lastChartSampledAt || 0) >= stepSpan || batchEnd >= total) {
+            anim.lastChartSampledAt = batchEnd;
+            recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+            renderSidebarOutputChart(proj);
+          }
+          persistProject(proj, false);
+          writeSyncCheckpointSnapshot(false);
+        }
+        await yieldFrame();
+      }
+
+      if (total > 1 && !anim.consolidated && state.anim === anim) {
+        anim.consolidated = true;
+        const consolidationSet =
+          anim.consolidationExtra && anim.consolidationExtra.length > 0
+            ? queue.concat(anim.consolidationExtra)
+            : queue;
+        if (consolidationSet.length <= 35) {
+          const res = await computePool.runTask('train_shard', {
+            layerSizes: proj.network.layerSizes.slice(),
+            precisionBits: proj.precisionBits,
+            masterWeights: proj.network.masterWeights,
+            masterBiases: proj.network.masterBiases,
+            adamState: proj.network.exportAdamState(),
+            resetAdam: !anim.keepExistingWeights,
+            shardPairs: consolidationSet,
+            epochs: 360,
+            learningRate: anim.keepExistingWeights ? 0.05 : 0.068,
           });
-          if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
-          const pick =
-            (res.steps && res.steps.find((s) => !s.hit)) ||
-            (res.steps && res.steps[res.steps.length - 1]);
-          if (pick) {
-            anim.currentStep = pick;
-            proj.chatbotLastStep = pick;
+          if (state.anim === anim) {
+            applyWorkerNetworkState(proj, res);
+            anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
           }
-          anim.completedUnit = true;
-          anim.phase = pick && !pick.hit ? 'penalize' : 'correct';
-          anim.startTime = now;
         } else {
-          // Batched large raw text on background CPU worker (guarded against duplicate dispatch & worker errors)
-          const unitKey = `${anim.passIdx}:${anim.unitIdx}`;
-          if (anim.dispatchedBatchKey === unitKey) {
-            drawChatbotCanvas(now);
-            requestAnimationFrame(runAnimationLoop);
-            return;
-          }
-          anim.dispatchedBatchKey = unitKey;
-          anim.workerPending = true;
-          anim.statusLabel = `CYCLE ${unit.targetOrder}-GRAM · SEGS ${unit.startIdx + 1}-${unit.endIdx}/${proj.chatbotSegments.length}`;
-          computePool
-            .runTask('chatbot_train_batch', {
+          await runMultiWorkerConsolidation(
+            proj,
+            consolidationSet,
+            140,
+            anim.keepExistingWeights ? 0.05 : 0.065,
+            anim
+          );
+          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+        }
+      }
+    } catch (err) {
+      if (state.anim === anim) {
+        anim.workerError = err?.message || 'Background training error';
+      }
+    } finally {
+      if (state.anim === anim) {
+        anim.backgroundDone = true;
+        state.renderRevision += 1;
+      }
+    }
+  }
+
+  /** Runs background Chatbot training at max hardware speed decoupled from calm word animations. */
+  async function runMaxSpeedChatbotBackgroundLoop(proj, anim) {
+    const units = anim.units || [];
+    const totalPasses = Math.max(1, anim.totalPasses || 1);
+    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+
+    try {
+      let lastDashTime = 0;
+      for (let p = anim.passIdx || 0; p < totalPasses; p++) {
+        const startU = p === (anim.passIdx || 0) ? (anim.unitIdx || 0) : 0;
+        let u = startU;
+        while (u < units.length) {
+          if (!state.anim || state.anim !== anim) return;
+          const unit = units[u];
+
+          if (anim.mode === 'word_step' || anim.mode === 'segment_step') {
+            const chunkEnd = Math.min(units.length, u + 16);
+            for (let idx = u; idx < chunkEnd; idx++) {
+              const cu = units[idx];
+              if (anim.mode === 'word_step') {
+                const stepRes = proj.chatbotModel.trainNextTokenStep(
+                  cu.prefixTokens,
+                  cu.targetToken,
+                  proj.chatbotPenaltyRule,
+                  { targetOrder: cu.targetOrder, cascadeBelow: cu.cascadeBelow !== false }
+                );
+                if (stepRes) {
+                  anim.latestChatStep = stepRes;
+                  proj.chatbotLastStep = stepRes;
+                  if (!stepRes.hit) anim.penalizedSegs.add(cu.segIdx);
+                }
+              } else {
+                const res = proj.chatbotModel.trainSegment(cu.tokens, {
+                  recordSteps: idx === chunkEnd - 1,
+                  penaltyRule: proj.chatbotPenaltyRule,
+                  targetOrder: cu.targetOrder,
+                  cascadeBelow: cu.cascadeBelow !== false,
+                });
+                if (res.segPenalties > 0) anim.penalizedSegs.add(cu.segIdx);
+                const pick =
+                  (res.steps && res.steps.find((s) => !s.hit)) ||
+                  (res.steps && res.steps[res.steps.length - 1]);
+                if (pick) {
+                  anim.latestChatStep = pick;
+                  proj.chatbotLastStep = pick;
+                }
+              }
+              anim.syncedCompleted += 1;
+            }
+            u = chunkEnd;
+          } else {
+            const res = await computePool.runTask('chatbot_train_batch', {
               exportedState: proj.chatbotModel.exportState(),
               segments: unit.segments,
               penaltyRule: proj.chatbotPenaltyRule,
               targetOrder: unit.targetOrder,
               cascadeBelow: unit.cascadeBelow !== false,
-            })
-            .then((res) => {
-              if (state.anim === anim && res) {
-                proj.chatbotModel = TokenChatbotModel.fromExport(res.exportedState);
-                if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
-                if (res.sampleStep) {
-                  anim.currentStep = res.sampleStep;
-                  proj.chatbotLastStep = res.sampleStep;
-                }
-                anim.phase = res.sampleStep && !res.sampleStep.hit ? 'penalize' : 'correct';
-                anim.startTime = performance.now();
-              }
-            })
-            .catch((err) => {
-              console.warn('Chatbot batch worker fallback error:', err);
-              if (state.anim === anim) {
-                anim.phase = 'correct';
-                anim.startTime = performance.now();
-              }
-            })
-            .finally(() => {
-              if (state.anim === anim) {
-                anim.workerPending = false;
-                anim.completedUnit = true;
-              }
             });
-          drawChatbotCanvas(now);
-          requestAnimationFrame(runAnimationLoop);
-          return;
-        }
-
-        if (anim.currentStep) {
-          const st = anim.currentStep;
-          const ordUsed = st.targetOrder || unit.targetOrder || proj.chatbotOrder;
-          showChatbotPredictionBox(
-            proj,
-            {
-              modeLabel: st.hit
-                ? `${ordUsed}-Gram Match ✓`
-                : `${ordUsed}-Gram Wrong -> Penalize & Correct`,
-              predictedLabel: st.hit
-                ? `"${st.prefixTokens.join(' ')}" → "${st.targetToken}"`
-                : `Penalized "${st.beforePredicted}" → "${st.targetToken}"`,
-              rawVector: [],
-              hasExpected: true,
-              isCorrect: st.hit,
-              note: `Cycle ${ordUsed}-Gram Acc: ${st.orderAccuracyPct ?? proj.chatbotModel.getAccuracyPct()}% · Overall: ${proj.chatbotModel.getAccuracyPct()}% · Penalties: ${proj.chatbotModel.penaltyCount}`,
+            if (!state.anim || state.anim !== anim) return;
+            if (res) {
+              proj.chatbotModel = TokenChatbotModel.fromExport(res.exportedState);
+              if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
+              if (res.sampleStep) {
+                anim.latestChatStep = res.sampleStep;
+                proj.chatbotLastStep = res.sampleStep;
+              }
             }
-          );
+            anim.syncedCompleted += 1;
+            u += 1;
+          }
+
+          anim.bgPassIdx = p;
+          anim.bgUnitIdx = Math.min(units.length - 1, u);
+          anim.bgSegIdx = unit.segIdx ?? 0;
+          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+          proj.trainingProgress = {
+            mode: 'chatbot',
+            passIdx: p,
+            totalPasses,
+            segIdx: anim.bgSegIdx,
+            unitIdx: anim.bgUnitIdx,
+            total: anim.totalGlobalSteps,
+            processedCount: anim.syncedCompleted,
+          };
+
+          const nowMs = performance.now();
+          if (nowMs - lastDashTime >= 220 || anim.syncedCompleted >= anim.totalGlobalSteps) {
+            lastDashTime = nowMs;
+            const doneSeg = Math.min(proj.chatbotSegments.length, (anim.bgSegIdx || 0) + 1);
+            const cyclePrefix = unit.targetOrder ? `Cycle ${unit.targetOrder}-Gram · ` : '';
+            renderChatbotDashboardUI(
+              proj,
+              `Max-Speed Pass ${p + 1}/${totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
+            );
+            updateChatbotProgressUI(anim.syncedCompleted, anim.totalGlobalSteps);
+            updateResumeButtonsUI(proj);
+            persistProject(proj, false);
+            writeSyncCheckpointSnapshot(false);
+          }
+          await yieldFrame();
+        }
+      }
+    } catch (err) {
+      console.warn('Chatbot max-speed background trainer fallback:', err);
+    } finally {
+      if (state.anim === anim) {
+        anim.backgroundDone = true;
+      }
+    }
+  }
+
+  /** Animates Predict -> Penalize -> Correct smoothly at fixed calm slow rate while background trains fast. */
+  function runChatbotAnimTick(proj, anim, now) {
+    const elapsed = now - anim.startTime;
+    const units = anim.units || [];
+    if (units.length === 0) {
+      finalizeChatbotTraining(proj, anim);
+      return;
+    }
+
+    if (anim.phase === 'predict') {
+      if (elapsed >= anim.predictDur) {
+        if (anim.latestChatStep) {
+          anim.currentStep = anim.latestChatStep;
+        }
+        const st = anim.currentStep;
+        anim.phase = st && !st.hit ? 'penalize' : 'correct';
+        anim.startTime = now;
+        if (st) {
+          const ordUsed = st.targetOrder || proj.chatbotOrder;
+          showChatbotPredictionBox(proj, {
+            modeLabel: st.hit ? `${ordUsed}-Gram Match ✓` : `${ordUsed}-Gram Wrong -> Penalize & Correct`,
+            predictedLabel: st.hit
+              ? `"${st.prefixTokens.join(' ')}" → "${st.targetToken}"`
+              : `Penalized "${st.beforePredicted}" → "${st.targetToken}"`,
+            rawVector: [],
+            hasExpected: true,
+            isCorrect: st.hit,
+            note: `Background Max-Speed (${anim.bgCyclesDone || 0} cycles) · Acc ${proj.chatbotModel.getAccuracyPct()}%`,
+          });
         }
       }
     } else if (anim.phase === 'penalize') {
@@ -5313,64 +5636,16 @@
         anim.startTime = now;
       }
     } else if (anim.phase === 'correct') {
-      if (elapsed >= anim.correctDur && !anim.workerPending) {
-        anim.syncedCompleted += 1;
-        const doneSeg = Math.min(proj.chatbotSegments.length, unit.segIdx + 1);
-        const needDashSync = !anim.lastDashTime || now - anim.lastDashTime >= 90;
-        if (needDashSync) {
-          anim.lastDashTime = now;
-          const cyclePrefix = unit.targetOrder ? `Cycle ${unit.targetOrder}-Gram · ` : '';
-          renderChatbotDashboardUI(
-            proj,
-            `Pass ${anim.passIdx + 1}/${anim.totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
-          );
-          updateChatbotProgressUI(anim.syncedCompleted, anim.totalGlobalSteps);
-          updateResumeButtonsUI(proj);
-        }
-
-        proj.trainingProgress = {
-          mode: 'chatbot',
-          passIdx: anim.passIdx,
-          totalPasses: anim.totalPasses,
-          segIdx: unit.segIdx,
-          total: anim.totalGlobalSteps,
-          processedCount: anim.syncedCompleted,
-        };
-        persistProject(proj, false);
-        writeSyncCheckpointSnapshot(false);
-
-        if (anim.unitIdx + 1 < anim.units.length) {
-          anim.unitIdx += 1;
-        } else if (anim.passIdx + 1 < anim.totalPasses) {
-          anim.passIdx += 1;
-          anim.unitIdx = 0;
-        } else {
+      if (elapsed >= anim.correctDur) {
+        if (anim.backgroundDone) {
           finalizeChatbotTraining(proj, anim);
           return;
         }
-
-        const nextUnit = anim.units[anim.unitIdx];
-        const segIdx = nextUnit.segIdx ?? 0;
-        const cOrd = nextUnit.targetOrder || proj.chatbotOrder;
-        if (anim.mode === 'word_step') {
-          const nextPred = proj.chatbotModel.predictNext(nextUnit.prefixTokens, {
-            targetOrder: cOrd,
-            strictOrder: true,
-          });
-          anim.currentStep = {
-            prefixTokens: nextUnit.prefixTokens,
-            orderUsed: Math.min(cOrd, nextUnit.prefixTokens.length),
-            targetOrder: cOrd,
-            beforePredicted: nextPred.predictedToken || '?',
-            targetToken: nextUnit.targetToken,
-            hit: true,
-            candidates: nextPred.candidates,
-          };
-          anim.statusLabel = `CYCLE ${nextUnit.cycleIdx + 1}/${nextUnit.totalCycles} (${cOrd}-GRAM) · SEG #${segIdx + 1}`;
-        } else {
-          anim.statusLabel = `CYCLE ${nextUnit.cycleIdx + 1}/${nextUnit.totalCycles} (${cOrd}-GRAM) · SEG #${segIdx + 1}/${proj.chatbotSegments.length}`;
-        }
-
+        const segIdx = Math.min(Math.max(0, proj.chatbotSegments.length - 1), anim.bgSegIdx || 0);
+        anim.unitIdx = Math.min(units.length - 1, Math.max(0, anim.bgUnitIdx || 0));
+        const unit = units[anim.unitIdx] || units[0];
+        const cOrd = unit?.targetOrder || proj.chatbotOrder;
+        anim.statusLabel = `SLOW ANIM · CYCLE ${(unit?.cycleIdx || 0) + 1}/${unit?.totalCycles || 1} (${cOrd}-GRAM) · SEG #${segIdx + 1}`;
         renderChatbotSegmentsWindow(proj, {
           activeSegIdx: segIdx,
           doneBefore: segIdx,
@@ -5378,7 +5653,6 @@
           rollingFocusIdx: segIdx,
           penalizedSet: anim.penalizedSegs,
         });
-
         anim.phase = 'predict';
         anim.startTime = now;
       }
@@ -5421,9 +5695,9 @@
     proj.trainingStatus = 'paused';
     proj.trainingProgress = {
       mode: 'chatbot',
-      passIdx: anim.passIdx,
+      passIdx: anim.bgPassIdx ?? anim.passIdx,
       totalPasses: anim.totalPasses,
-      unitIdx: anim.unitIdx,
+      unitIdx: anim.bgUnitIdx ?? anim.unitIdx,
       total: anim.totalGlobalSteps,
       processedCount: anim.syncedCompleted,
     };
@@ -5512,9 +5786,10 @@
       );
     }
 
-    const predictDur = mode === 'word_step' ? 240 : mode === 'segment_step' ? 160 : 95;
-    const penalizeDur = mode === 'word_step' ? 280 : mode === 'segment_step' ? 190 : 110;
-    const correctDur = mode === 'word_step' ? 240 : mode === 'segment_step' ? 160 : 95;
+    // Fixed calm slow animation cycle (~1.65s) completely decoupled from max-speed background training
+    const predictDur = 550;
+    const penalizeDur = 550;
+    const correctDur = 550;
 
     const firstUnit = units[unitIdx];
     const firstOrder = firstUnit.targetOrder || plan.maxOrder;
@@ -5582,9 +5857,10 @@
       rollingFocusIdx: firstUnit.segIdx || 0,
       forceRebuild: true,
     });
-    renderChatbotDashboardUI(proj, `Training ${proj.chatbotSegments.length} segments (${mode})...`);
+    renderChatbotDashboardUI(proj, `Max-Speed Background Training (${proj.chatbotSegments.length} segs) · Calm Slow Anim...`);
     persistProject(proj, true);
     writeSyncCheckpointSnapshot(false);
+    runMaxSpeedChatbotBackgroundLoop(proj, anim);
     requestAnimationFrame(runAnimationLoop);
   }
 
@@ -5638,12 +5914,12 @@
     const proj = getActiveProject();
     if (!proj || !state.anim || state.anim.type !== 'train') return;
     const anim = state.anim;
-    const done = anim.syncedCompleted ?? anim.qIdx ?? 0;
+    const done = anim.syncedCompleted ?? anim.bgQIdx ?? anim.qIdx ?? 0;
     const total = anim.queue.length;
     proj.trainingStatus = 'paused';
     proj.trainingProgress = {
       mode: anim.mode,
-      qIdx: Math.min(Math.max(0, total - 1), anim.qIdx),
+      qIdx: Math.min(Math.max(0, total - 1), anim.bgQIdx ?? anim.qIdx ?? 0),
       total,
       processedCount: Math.min(total, done),
       mse: anim.latestMse ?? null,
@@ -5709,24 +5985,9 @@
     const isBatched = total > 100;
     const batchSize = isBatched ? Math.min(48, Math.max(4, Math.ceil(total / 200))) : 1;
 
-    let forwardDur;
-    let backwardDur;
-    if (isBatched) {
-      forwardDur = Math.max(70, numWeightLayers * 45);
-      backwardDur = Math.max(85, numWeightLayers * 55);
-    } else if (total > 40) {
-      forwardDur = Math.max(90, numWeightLayers * 60);
-      backwardDur = Math.max(110, numWeightLayers * 75);
-    } else if (total > 15) {
-      forwardDur = Math.max(140, numWeightLayers * 95);
-      backwardDur = Math.max(170, numWeightLayers * 115);
-    } else if (total > 1) {
-      forwardDur = Math.max(240, numWeightLayers * 170);
-      backwardDur = Math.max(290, numWeightLayers * 200);
-    } else {
-      forwardDur = Math.max(420, numWeightLayers * 320);
-      backwardDur = Math.max(500, numWeightLayers * 380);
-    }
+    // Background training ALWAYS runs at maximum hardware speed; visual animation stays fixed & calm
+    const forwardDur = total === 1 ? 600 : 820;
+    const backwardDur = total === 1 ? 650 : 920;
     const epochsPerQuestion = total === 1 ? 90 : 6;
 
     const queueKeySet = new Set(
@@ -5766,6 +6027,7 @@
 
     const anim = {
       type: 'train',
+      decoupled: true,
       mode: isBatched ? 'batch' : 'interactive',
       phase: 'forward',
       startTime: performance.now(),
@@ -5776,12 +6038,17 @@
       priorReplay: priorMemoryVecs.slice(0, 12),
       consolidationExtra: priorMemoryVecs.slice(0, 40),
       qIdx: resumeQIdx,
+      bgQIdx: resumeQIdx,
+      samplePair: queue[resumeQIdx],
       batchSize,
       batchEnd: Math.min(total, resumeQIdx + batchSize),
       forwardDur,
       backwardDur,
       epochsPerQuestion,
       workerPending: false,
+      backgroundDone: false,
+      bgCyclesDone: 0,
+      visualCycle: 0,
       workerError: null,
       workerProgress: total > 0 ? resumeProcessed / total : 0,
       syncedCompleted: resumeProcessed,
@@ -5810,11 +6077,10 @@
     );
 
       updateComputePanelUI(
-        isBatched
-          ? `Training ${total} items (batch ${batchSize}) on ${computePool.activeWorkerCount} CPU Workers · Anim 60fps`
-          : `Training ${total} items 1-by-1 on CPU Worker · Anim 60fps`
+        `Max-Speed Background Training (${total} items on ${computePool.activeWorkerCount} CPU Workers) · Fixed Slow Anim`
       );
 
+      runMaxSpeedNnBackgroundLoop(proj, anim);
       requestAnimationFrame(runAnimationLoop);
     } catch (err) {
       state.anim = null;
@@ -7532,7 +7798,7 @@
 
       const pingRes = await DB.pingDriveConnection(`10MIN_SYNC:${reason}`);
       const proj = getActiveProject();
-      await DB.appendStatusLog({
+      const logEntry = await DB.appendStatusLog({
         reason,
         pingResponding: Boolean(pingRes?.responding),
         pingLatencyMs: pingRes?.latencyMs || 0,
@@ -7551,15 +7817,25 @@
           animationCores: computePool.allocation.animationCores,
           offloadCores: computePool.allocation.offloadCores,
           trainingCores: computePool.allocation.trainingCores,
+          gpuCount: computePool.allocation.gpuCount || 0,
           gpuName: computePool.allocation.gpuName,
+          gpus: computePool.allocation.gpus || [],
+          gpuConfig: GPUEngine?.getConfig?.() || null,
           vramTotalMB: computePool.allocation.vramTotalMB,
           storageFreeBytes: computePool.allocation.storageFreeBytes,
         },
         driveQuota: DB.getDriveQuota(),
       });
+      if (drivePingDetail && logEntry?.timestamp) {
+        const logCount = DB.getLogStatus?.().count || DB.getRecentLogs?.().length || 1;
+        drivePingDetail.textContent = `Logged #${logCount} (${reason}) · Free: ${DB.getDriveQuota().limitBytes > 0 ? formatByteSize(DB.getDriveQuota().freeBytes) : 'Unlimited'}`;
+      }
       renderEnvironmentScannerUI();
     } catch (err) {
       console.warn('Google Drive status log sync warning:', err);
+      if (drivePingDetail) {
+        drivePingDetail.textContent = `Drive sync log warning: ${err?.message || 'Check connection'}`;
+      }
     } finally {
       state.driveSyncBusy = false;
       state.driveSyncNextAt = Date.now() + state.driveSyncIntervalMs;
@@ -7981,7 +8257,9 @@
       setActionButtonsDisabled(false);
     }
     if (DB.isAuthenticated()) {
-      await syncPlatformToDriveNow('session-signout');
+      try {
+        await syncPlatformToDriveNow('session-signout');
+      } catch (_) {}
     }
     stopDriveAutoSync();
     await DB.signOut();
@@ -8033,7 +8311,7 @@
   if (GPUEngine?.subscribe) {
     GPUEngine.subscribe((snap) => {
       renderGpuConfigAndLoadTestUI(snap);
-      renderLiveTelemetryBars();
+      scheduleTelemetryRefresh();
     });
   }
   if (gpuEnableBtn) {

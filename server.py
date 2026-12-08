@@ -177,6 +177,20 @@ def detect_cpu_usage_pct(total_cores=4):
                         if d_tot > 0:
                             overall_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_tot) * 100.0)), 1)
                     _CPU_USAGE_STATE["prev_total"] = (idle_t, total_t)
+                if prev_tot is None:
+                    time.sleep(0.04)
+                    idle_ft2, kernel_ft2, user_ft2 = _FILETIME(), _FILETIME(), _FILETIME()
+                    if ctypes.windll.kernel32.GetSystemTimes(
+                        ctypes.byref(idle_ft2), ctypes.byref(kernel_ft2), ctypes.byref(user_ft2)
+                    ):
+                        idle_t2 = _ft_int(idle_ft2)
+                        total_t2 = _ft_int(kernel_ft2) + _ft_int(user_ft2)
+                        d_idle = idle_t2 - idle_t
+                        d_tot = total_t2 - total_t
+                        if d_tot > 0:
+                            overall_pct = round(max(0.0, min(100.0, (1.0 - d_idle / d_tot) * 100.0)), 1)
+                        with _CPU_USAGE_STATE["lock"]:
+                            _CPU_USAGE_STATE["prev_total"] = (idle_t2, total_t2)
                 return overall_pct, []
     except Exception:
         pass
@@ -190,8 +204,8 @@ _LAST_STRESS_REPORT = {"ts": 0.0, "gpus": {}}
 
 def _detect_windows_gpus_cached():
     now = time.time()
-    # Cache adapter discovery for 45 seconds so /api/env polling never stalls on PowerShell/CIM
-    if _WINDOWS_GPU_CACHE["gpus"] and (now - _WINDOWS_GPU_CACHE["ts"]) < 45.0:
+    # Cache Windows adapter discovery for 1 hour so /api/env polling stays instant (<2ms)
+    if _WINDOWS_GPU_CACHE["gpus"] and (now - _WINDOWS_GPU_CACHE["ts"]) < 3600.0:
         return [dict(g) for g in _WINDOWS_GPU_CACHE["gpus"]]
 
     ps_script = r"""
@@ -817,8 +831,13 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def log_message(self, format, *args):
-        # Quiet clean request logging unless needed
-        pass
+        # Log HTTP errors and non-static POST actions cleanly while keeping static reads quiet
+        try:
+            msg = format % args
+            if len(args) >= 2 and str(args[1]).isdigit() and int(args[1]) >= 400:
+                print(f"[Server] {self.address_string()} - {msg}")
+        except Exception:
+            pass
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -832,6 +851,10 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 def start_background(host="0.0.0.0", port=8765):
+    try:
+        scan_environment()
+    except Exception:
+        pass
     server = ThreadedHTTPServer((host, port), PlatformRequestHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()

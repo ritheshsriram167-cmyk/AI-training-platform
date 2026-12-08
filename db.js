@@ -84,6 +84,7 @@
   let cachedMeta = Object.create(null);
   let cachedRecovery = null;
   let cachedLogs = [];
+  let lastLogStatus = { ok: true, lastLoggedAt: null, error: '' };
   let lastPingStatus = {
     responding: false,
     latencyMs: 0,
@@ -486,6 +487,7 @@
     cachedMeta = Object.create(null);
     cachedRecovery = null;
     cachedLogs = [];
+    lastLogStatus = { ok: true, lastLoggedAt: null, error: '' };
     lastPingStatus = {
       responding: false,
       latencyMs: 0,
@@ -927,6 +929,11 @@
         loadRecoveryFromDrive().catch(() => null),
         loadLogsFromDrive().catch(() => null),
       ]);
+      await appendStatusLog({
+        reason: 'session-connect',
+        pingResponding: Boolean(ping?.responding),
+        pingLatencyMs: ping?.latencyMs || 0,
+      }).catch(() => null);
 
       return {
         user: getCurrentUser(),
@@ -1227,6 +1234,9 @@
 
   async function appendStatusLog(entry) {
     if (!isAuthenticated() || !entry) return null;
+    if (cachedLogs.length === 0 && fileIndex.logs.has('status_logs_10min.json')) {
+      await loadLogsFromDrive().catch(() => null);
+    }
     const logItem = {
       timestamp: new Date().toISOString(),
       epochMs: Date.now(),
@@ -1244,8 +1254,22 @@
       count: cachedLogs.length,
       entries: cachedLogs,
     };
-    await enqueueWrite(() => upsertJsonFile('logs', 'status_logs_10min.json', payload));
+    try {
+      await enqueueWrite(() => upsertJsonFile('logs', 'status_logs_10min.json', payload));
+      lastLogStatus = { ok: true, lastLoggedAt: logItem.timestamp, error: '' };
+    } catch (err) {
+      lastLogStatus = {
+        ok: false,
+        lastLoggedAt: lastLogStatus.lastLoggedAt,
+        error: err?.message || 'Drive status log write failed',
+      };
+      throw err;
+    }
     return logItem;
+  }
+
+  function getLogStatus() {
+    return { ...lastLogStatus, count: cachedLogs.length };
   }
 
   function getRecentLogs() {
@@ -1321,6 +1345,7 @@
     loadSyncRecovery,
     clearSyncRecovery,
     appendStatusLog,
+    getLogStatus,
     getRecentLogs,
     setMockTransport,
   };
