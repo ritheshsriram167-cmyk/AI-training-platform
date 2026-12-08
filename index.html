@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI Training Platform · Neural, Chatbot &amp; Image Compression</title>
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body class="project-created left-sidebar-open sidebar-open">
   <div id="app">
@@ -1067,55 +1066,50 @@
     </div>
   </div>
 
-  <!-- Client ID Only Google Drive Authentication + Kaggle/Desktop OAuth & 10-Min Drive Storage Sync -->
+  <!-- Official Google Drive JS Quickstart Login (GAPI + Google Identity Services) -->
   <div id="google-auth-overlay" class="modal-backdrop auth-overlay" role="dialog" aria-modal="true" aria-labelledby="google-auth-title">
     <div class="modal-card auth-card">
       <div class="auth-header">
         <div class="auth-title-wrap">
-          <h2 id="google-auth-title" class="modal-title">Connect with Google (Client ID Only)</h2>
-          <span class="auth-subtitle">Enter only your Client ID · No Client Secret needed · Syncs to Google Drive every 10 minutes</span>
+          <h2 id="google-auth-title" class="modal-title">Connect with Google Drive</h2>
+          <span class="auth-subtitle">Official Google Identity Services + GAPI Quickstart · Client ID Only · 10-Min Drive Sync</span>
         </div>
-        <span id="auth-client-check-badge" class="compute-pill">Enter Client ID</span>
+        <span id="auth-client-check-badge" class="compute-pill">Loading SDKs...</span>
       </div>
 
       <div class="auth-grid-row">
         <div class="auth-env-box">
           <div class="compute-head">
             <span class="option-label">1. Google Cloud Setup</span>
-            <span class="compute-pill">3 Quick Steps</span>
+            <span class="compute-pill">Official Quickstart</span>
           </div>
           <div class="muted-note auth-steps-note">
             1. Enable <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" class="auth-link">Google Drive API</a>.<br />
-            2. Add your Gmail under <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a> &rarr; <strong>Save</strong>.<br />
-            3. On Google's warning screen, click <strong>Advanced &rarr; Go to app (unsafe) &rarr; Continue</strong> &amp; tick the Drive box.
+            2. Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" class="auth-link">Audience &rarr; Test users</a>, add your Gmail &amp; click <strong>Save</strong>.<br />
+            3. Create a <strong>Web application</strong> Client ID in <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link">Credentials</a> (no API Key needed).
           </div>
         </div>
 
         <div class="auth-env-box">
           <div class="compute-head">
-            <span class="option-label">2. Copy App URL to Credentials</span>
+            <span class="option-label">2. Authorized JavaScript Origin</span>
             <code id="auth-env-badge" class="compute-pill">Scanning...</code>
           </div>
           <div class="muted-note auth-steps-note">
-            Paste into <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link"><strong>Authorized JavaScript origins</strong></a> (official GIS setup — NO path):
+            Add ONLY this exact origin under <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="auth-link"><strong>Authorized JavaScript origins</strong></a> (no trailing slash or path):
             <div class="auth-copy-bar">
               <code id="auth-origin-code" class="auth-highlight-code" title="Click to copy JavaScript Origin">http://localhost:8765</code>
               <button id="copy-redirect-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Authorized JavaScript Origin">Copy Origin</button>
             </div>
-            Redirect Fallback only (<em>Authorized redirect URIs</em>):
-            <div class="auth-copy-bar">
-              <code id="auth-callback-code" class="auth-highlight-code auth-highlight-sub" title="Click to copy Redirect URI">http://localhost:8765/api/oauth/callback</code>
-              <button id="copy-callback-uri-btn" type="button" class="clear-btn copy-uri-btn" title="Copy Authorized Redirect URI">Copy URL</button>
-            </div>
+            <span class="muted-note">No Redirect URI or Client Secret is needed by the official GIS popup flow.</span>
           </div>
         </div>
       </div>
 
       <div id="auth-env-summary" class="muted-note">Scanning CPU, GPU, VRAM and storage...</div>
 
-      <!-- ONLY ONE INPUT: Client ID -->
       <div class="modal-field">
-        <label class="section-label" for="google-client-id-input">Google OAuth Client ID</label>
+        <label class="section-label" for="google-client-id-input">Google OAuth Client ID (Web application)</label>
         <div class="upload-row">
           <input
             id="google-client-id-input"
@@ -1125,22 +1119,26 @@
             autocomplete="off"
           />
           <button id="google-save-client-id-btn" type="button" class="secondary-btn auth-save-id-btn">Verify</button>
-          <button id="google-clear-id-btn" type="button" class="clear-btn env-rescan-btn" title="Clear saved Client ID and cached session">Clear</button>
+          <button id="google-clear-id-btn" type="button" class="clear-btn env-rescan-btn" title="Clear saved Client ID">Clear</button>
         </div>
       </div>
 
-      <!-- Redirect / Same-Tab Helper Box (Shown when popup is blocked or Redirect fallback is triggered) -->
-      <div id="google-auth-live-box" class="auth-live-box" hidden>
-        <div id="web-auth-fallback-row" class="auth-live-row" hidden>
-          <span class="muted-note">If the Google popup was blocked, sign in via OAuth Redirect (paste <em>Copy URL</em> into Authorized redirect URIs):</span>
-          <div class="env-head-actions">
-            <a id="web-auth-fallback-link" href="#" target="_blank" rel="noopener noreferrer" class="secondary-btn auth-save-id-btn">Open Google Tab</a>
-            <button id="web-auth-sametab-btn" type="button" class="secondary-btn auth-save-id-btn">Open Here (Same Tab)</button>
-          </div>
+      <details id="auth-apikey-details" class="auth-optional-details">
+        <summary class="muted-note auth-details-summary">Optional: API Key (Leave blank — prevents HTTP-referrer restriction blocks)</summary>
+        <div class="upload-row auth-apikey-row">
+          <input
+            id="google-api-key-input"
+            class="text-input"
+            type="text"
+            placeholder="Optional (leave empty for OAuth-only Drive access)"
+            autocomplete="off"
+          />
+          <button id="google-clear-apikey-btn" type="button" class="clear-btn env-rescan-btn" title="Clear API Key">Clear Key</button>
         </div>
-      </div>
+        <div class="muted-note">Only needed if you intentionally attach a Google Cloud API key. If an API key has HTTP referrer or API restrictions blocking this URL, click Clear Key above.</div>
+      </details>
 
-      <div id="google-auth-status" class="muted-note">Enter your Client ID above and click Connect with Google</div>
+      <div id="google-auth-status" class="muted-note">Initializing Google APIs (GAPI + GIS)...</div>
       <div id="google-auth-error" class="limit-alert" hidden></div>
 
       <div class="modal-actions auth-actions auth-btn-pair">
@@ -1160,5 +1158,8 @@
   <script src="renderer.js"></script>
   <script src="db.js"></script>
   <script src="app.js"></script>
+  <!-- Official Google Drive JS Quickstart scripts (loaded AFTER gapiLoaded/gisLoaded are defined) -->
+  <script async defer src="https://apis.google.com/js/api.js" onload="gapiLoaded()" onerror="window.NeuralDB && window.NeuralDB.onGapiScriptError && window.NeuralDB.onGapiScriptError()"></script>
+  <script async defer src="https://accounts.google.com/gsi/client" onload="gisLoaded()" onerror="window.NeuralDB && window.NeuralDB.onGisScriptError && window.NeuralDB.onGisScriptError()"></script>
 </body>
 </html>

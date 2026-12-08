@@ -11,8 +11,8 @@ Client-first AI training, visualization, and personal **Google Drive** workspace
 - **Cloud / Kaggle Hardware Environment Scanner**:
   - Scans CPU cores, GPU / CUDA VRAM (via `nvidia-smi` / `torch.cuda` / WebGPU & WebGL fallback), and disk/Drive storage.
   - Strictly partitions CPU lanes into **2 Dedicated Animation Cores** (`OffscreenCanvas` 60fps HiDPI), **Offload & Drive Sync Cores**, and **Remaining Training Workers**.
-- **Personal Cloud Storage via Client ID Only (Google OAuth 2.0)**:
-  - Enter **only** your Google Cloud **Client ID** (`Verify` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**) — no Client Secret needed. Supports Google Identity Services popup login and Same-Tab OAuth Token Redirect (`/api/oauth/callback`), persisting the active session automatically across reloads.
+- **Personal Cloud Storage via Client ID Only (Official Google Drive JS Quickstart)**:
+  - Uses official **Google API Client (`gapi`)** + **Google Identity Services (`google.accounts.oauth2.initTokenClient`)** with **only** your Google Cloud **Client ID** (`Verify` + live ping check `logs/ping_health.json` + **Available Storage Dashboard**). No Client Secret or API Key is required (omitting API Key avoids HTTP-referrer key restriction errors).
   - Runs everything cleanly **locally** for maximum training speed and flushes batched updates, checkpoints, and status logs into `NeuralPlatform_DB/` **every 10 minutes**.
 
 ---
@@ -241,14 +241,14 @@ Every environment (Laptop OR Kaggle) binds **first** on `http://localhost:8765`,
 
 ---
 
-## Google Cloud OAuth Setup (Free $0 · Client ID Only)
+## Google Cloud OAuth Setup (Official Drive JS Quickstart · Client ID Only)
 
 1. Enable **Google Drive API**: [drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com).
 2. Open [Google Auth Platform / Audience](https://console.cloud.google.com/auth/audience) → select **External** → under **Test users**, add your Gmail address and click **Save** *(otherwise Google blocks sign-in with `Error 403: access_denied`)*.
 3. Open [Credentials → Create Credentials → OAuth client ID → Web application](https://console.cloud.google.com/apis/credentials):
-   - Copy the **Origin** highlighted on the login card (`http://localhost:8765` or `https://<your-kaggle>.trycloudflare.com`, **no path or trailing slash**) into **Authorized JavaScript origins**.
-   - *(Optional Redirect Fallback)* Copy `<ORIGIN>/api/oauth/callback` into **Authorized redirect URIs**.
-4. Paste **ONLY your Client ID** into the login box and click **Connect with Google** (no Client Secret needed). On Google's `"Google hasn't verified this app"` warning screen, click **Advanced → Go to app (unsafe) → Continue** and tick the Drive access checkbox.
+   - Copy the **Origin** highlighted on the login card (`http://localhost:8765` or `https://<your-kaggle>.trycloudflare.com`, **no path or trailing slash**) into **Authorized JavaScript origins** (no Redirect URI or Client Secret required).
+   - *(API Keys)* No API Key is required. Leave the optional API Key field blank so API key referrer/service restrictions cannot block Drive requests.
+4. Paste **your Client ID** into the login box and click **Connect with Google**. On Google's `"Google hasn't verified this app"` warning screen, click **Advanced → Go to app (unsafe) → Continue** and tick the Drive access checkbox.
 
 ---
 

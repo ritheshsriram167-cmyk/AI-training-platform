@@ -2494,9 +2494,25 @@ body.sidebar-open #sidebar {
 .auth-highlight-code {
   color: #79c0ff;
   font-weight: 600;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: all;
   cursor: pointer;
+}
+
+.auth-optional-details {
+  padding: 6px 10px;
+  border-radius: 7px;
+  background-color: #06070a;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+}
+
+.auth-details-summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.auth-apikey-row {
+  margin: 6px 0 4px;
 }
 
 .auth-highlight-sub {

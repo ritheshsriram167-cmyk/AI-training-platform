@@ -264,16 +264,12 @@
   const authEnvBadge = document.getElementById('auth-env-badge');
   const authEnvSummary = document.getElementById('auth-env-summary');
   const googleClientIdInput = document.getElementById('google-client-id-input');
+  const googleApiKeyInput = document.getElementById('google-api-key-input');
+  const googleClearApiKeyBtn = document.getElementById('google-clear-apikey-btn');
   const copyRedirectUriBtn = document.getElementById('copy-redirect-uri-btn');
-  const copyCallbackUriBtn = document.getElementById('copy-callback-uri-btn');
   const googleSaveClientIdBtn = document.getElementById('google-save-client-id-btn');
   const googleClearIdBtn = document.getElementById('google-clear-id-btn');
   const authOriginCode = document.getElementById('auth-origin-code');
-  const authCallbackCode = document.getElementById('auth-callback-code');
-  const googleAuthLiveBox = document.getElementById('google-auth-live-box');
-  const webAuthFallbackRow = document.getElementById('web-auth-fallback-row');
-  const webAuthFallbackLink = document.getElementById('web-auth-fallback-link');
-  const webAuthSameTabBtn = document.getElementById('web-auth-sametab-btn');
   const googleAuthStatus = document.getElementById('google-auth-status');
   const googleAuthError = document.getElementById('google-auth-error');
   const googleConnectBtn = document.getElementById('google-connect-btn');
@@ -7661,16 +7657,50 @@
     };
   }
 
-  function showGoogleAuthGate(msg = 'Enter your Client ID to connect Google Drive', errMsg = '') {
+  function updateAuthSdkBadge(sdkSnap = null) {
+    if (!DB || DB.isAuthenticated()) return;
+    const sdk = sdkSnap || (typeof DB.getSdkStatus === 'function' ? DB.getSdkStatus() : null);
+    if (!sdk || !authClientCheckBadge) return;
+    if (sdk.gapiInitError || sdk.gisLoadFailed) {
+      authClientCheckBadge.textContent = sdk.gisLoadFailed ? 'GIS Blocked' : 'API Key / Init Error';
+      authClientCheckBadge.className = 'compute-pill err';
+      if (googleAuthError && sdk.gapiInitError) {
+        googleAuthError.hidden = false;
+        googleAuthError.textContent = sdk.gapiInitError;
+      }
+      return;
+    }
+    const idVal = googleClientIdInput ? googleClientIdInput.value.trim() : DB.getConfiguredClientId();
+    const check = idVal ? validateOAuthCredentials(idVal) : null;
+    if (sdk.gisInited && sdk.gapiInited) {
+      authClientCheckBadge.textContent = check?.valid ? 'SDKs & Client ID Ready ✓' : 'Google SDKs Ready';
+      authClientCheckBadge.className = `compute-pill ${check?.valid ? 'ok' : ''}`.trim();
+    } else if (sdk.gisInited) {
+      authClientCheckBadge.textContent = 'GIS Ready (Loading GAPI...)';
+      authClientCheckBadge.className = 'compute-pill';
+    } else {
+      authClientCheckBadge.textContent = 'Loading Google SDKs...';
+      authClientCheckBadge.className = 'compute-pill';
+    }
+  }
+
+  function showGoogleAuthGate(msg = '', errMsg = '') {
     if (authOriginCode) authOriginCode.textContent = DB.getOriginUrl();
-    if (authCallbackCode) authCallbackCode.textContent = DB.getRedirectUri();
     if (googleAuthOverlay) googleAuthOverlay.hidden = false;
     if (driveAccountBar) driveAccountBar.hidden = true;
-    if (googleAuthStatus) googleAuthStatus.textContent = msg;
+    const sdk = typeof DB.getSdkStatus === 'function' ? DB.getSdkStatus() : null;
+    if (googleAuthStatus) {
+      googleAuthStatus.textContent =
+        msg ||
+        (sdk?.ready
+          ? 'Google SDKs Ready · Enter your Client ID above and click Connect with Google'
+          : 'Loading Google Identity Services & Drive API client...');
+    }
     if (googleAuthError) {
-      if (errMsg) {
+      const displayErr = errMsg || sdk?.gapiInitError || '';
+      if (displayErr) {
         googleAuthError.hidden = false;
-        googleAuthError.textContent = errMsg;
+        googleAuthError.textContent = displayErr;
       } else {
         googleAuthError.hidden = true;
       }
@@ -7678,6 +7708,8 @@
     if (errMsg && authClientCheckBadge) {
       authClientCheckBadge.textContent = 'Auth Error';
       authClientCheckBadge.className = 'compute-pill err';
+    } else {
+      updateAuthSdkBadge(sdk);
     }
     renderEnvironmentScannerUI();
   }
@@ -7700,8 +7732,6 @@
     resizeCanvas();
     renderDriveStorageDashboardUI();
   }
-
-  let activeAuthRunToken = 0;
 
   async function applyConnectedDriveSession(conn) {
     if (!conn || !conn.ping?.responding) {
@@ -7727,8 +7757,6 @@
       }
     }
 
-    if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
-    if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
     if (googleAuthError) googleAuthError.hidden = true;
     if (authClientCheckBadge) {
       authClientCheckBadge.textContent = `Connected (${conn.ping.latencyMs}ms)`;
@@ -7736,7 +7764,7 @@
     }
     if (googleAuthStatus) {
       const freeStr = conn.quota?.limitBytes > 0 ? formatByteSize(conn.quota.freeBytes) : 'Connected';
-      googleAuthStatus.textContent = `Ping OK (${conn.ping.latencyMs}ms) · Available Storage: ${freeStr}`;
+      googleAuthStatus.textContent = `Ping OK (${conn.ping.latencyMs} ms) · Available Storage: ${freeStr}`;
     }
     if (driveUserEmailEl) driveUserEmailEl.textContent = conn.user?.email || 'Drive Connected';
     if (driveSignoutBtn) driveSignoutBtn.textContent = 'Sign Out';
@@ -7751,6 +7779,7 @@
 
   function validateInputsAndStoreKeys() {
     const enteredId = googleClientIdInput ? googleClientIdInput.value.trim() : DB.getConfiguredClientId();
+    const enteredApiKey = googleApiKeyInput ? googleApiKeyInput.value.trim() : DB.getConfiguredApiKey();
     const check = validateOAuthCredentials(enteredId);
     if (authClientCheckBadge) {
       authClientCheckBadge.textContent = check.valid ? 'Client ID Verified ✓' : 'Check Client ID';
@@ -7765,99 +7794,51 @@
     }
 
     DB.setConfiguredClientId(enteredId);
+    if (googleApiKeyInput) {
+      DB.setConfiguredApiKey(enteredApiKey);
+    }
     if (googleAuthError) googleAuthError.hidden = true;
-    return { clientId: enteredId };
+    return { clientId: enteredId, apiKey: enteredApiKey };
   }
 
   function setAuthButtonsBusy(busy) {
     if (googleConnectBtn) googleConnectBtn.disabled = busy;
   }
 
-  function wireFallbackRedirectControls(authUrl, clientId) {
-    if (googleAuthLiveBox) googleAuthLiveBox.hidden = false;
-    if (webAuthFallbackRow) webAuthFallbackRow.hidden = false;
-    if (webAuthFallbackLink && authUrl) webAuthFallbackLink.href = authUrl;
-    if (webAuthSameTabBtn) {
-      webAuthSameTabBtn.onclick = () => {
-        if (authUrl) {
-          window.location.href = authUrl;
-        } else {
-          DB.connectWithCredentials({ clientId, sameTab: true }).catch((err) => {
-            if (googleAuthError) {
-              googleAuthError.hidden = false;
-              googleAuthError.textContent = err?.message || String(err);
-            }
-          });
-        }
-      };
-    }
-  }
-
-  async function handleGoogleConnectClick() {
+  function handleGoogleConnectClick() {
     const creds = validateInputsAndStoreKeys();
     if (!creds) return;
 
-    const myRun = ++activeAuthRunToken;
     setAuthButtonsBusy(true);
-    let preparedFallbackUrl = '';
-    const unlockTimer = setTimeout(() => {
-      if (myRun === activeAuthRunToken) {
-        setAuthButtonsBusy(false);
-        wireFallbackRedirectControls(preparedFallbackUrl, creds.clientId);
-        if (googleAuthStatus) {
-          googleAuthStatus.textContent = 'Finish in the Google popup, or use Open Here (Same Tab) / Open Google Tab below.';
-        }
-      }
-    }, 2500);
+    if (googleAuthError) googleAuthError.hidden = true;
     if (googleAuthStatus) {
-      googleAuthStatus.textContent = 'Opening Google authorization... Approve Drive access, then return here.';
+      googleAuthStatus.textContent = 'Opening Google authorization popup... Select your Google account & approve Drive access.';
     }
 
-    try {
-      const conn = await DB.connectWithCredentials({
-        clientId: creds.clientId,
-        onFallbackUrl: (url) => {
-          preparedFallbackUrl = url;
-          if (myRun === activeAuthRunToken && webAuthFallbackLink && url) {
-            webAuthFallbackLink.href = url;
-          }
-        },
-        onAuthUrl: (url, _st, popupBlocked) => {
-          preparedFallbackUrl = url;
-          if (myRun === activeAuthRunToken) {
-            wireFallbackRedirectControls(url, creds.clientId);
-            if (popupBlocked) {
-              setAuthButtonsBusy(false);
-              if (googleAuthStatus) {
-                googleAuthStatus.textContent = 'Popup blocked by browser — click Open Here (Same Tab) or Open Google Tab below.';
-              }
-            }
-          }
-        },
+    // Call synchronously inside click handler so browser never blocks Google's popup
+    DB.connectWithGoogle({
+      clientId: creds.clientId,
+      apiKey: creds.apiKey,
+    })
+      .then((conn) => applyConnectedDriveSession(conn))
+      .catch((err) => {
+        if (authClientCheckBadge) {
+          authClientCheckBadge.textContent = 'Auth Error';
+          authClientCheckBadge.className = 'compute-pill err';
+        }
+        if (googleAuthStatus) googleAuthStatus.textContent = 'Google Drive connection failed.';
+        if (googleAuthError) {
+          googleAuthError.hidden = false;
+          googleAuthError.textContent = err?.message || String(err);
+        }
+        renderDriveStorageDashboardUI();
+      })
+      .finally(() => {
+        setAuthButtonsBusy(false);
       });
-      await applyConnectedDriveSession(conn);
-    } catch (err) {
-      if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = 'Auth Error';
-        authClientCheckBadge.className = 'compute-pill err';
-      }
-      if (googleAuthStatus) googleAuthStatus.textContent = 'Google Drive connection failed.';
-      if (googleAuthError) {
-        googleAuthError.hidden = false;
-        googleAuthError.textContent = err?.message || String(err);
-      }
-      if (err?.gisPopupBlocked || preparedFallbackUrl) {
-        wireFallbackRedirectControls(preparedFallbackUrl, creds.clientId);
-      }
-      renderDriveStorageDashboardUI();
-    } finally {
-      clearTimeout(unlockTimer);
-      setAuthButtonsBusy(false);
-    }
   }
 
   async function handleGoogleSignOutClick() {
-    activeAuthRunToken += 1;
     if (!DB.isAuthenticated() && state.driveLocalMode) {
       showGoogleAuthGate('Enter your Client ID to connect Google Drive');
       return;
@@ -7871,7 +7852,6 @@
     }
     stopDriveAutoSync();
     await DB.signOut();
-    if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
     state.projects = [];
     state.savedFiles = [];
     state.activeProjectId = null;
@@ -7884,7 +7864,7 @@
     state.driveLocalMode = false;
     renderProjectsList();
     renderSavedFilesLibrary();
-    showGoogleAuthGate('Signed out cleanly. Enter your Client ID to reconnect.');
+    showGoogleAuthGate('Signed out cleanly. Click Connect with Google to reconnect.');
   }
 
   function wireCollapsibleSection(toggleBtn, bodyEl, chevronEl, options = {}) {
@@ -7963,14 +7943,27 @@
       copyTextReliable(DB.getOriginUrl(), copyRedirectUriBtn, 'Copy Origin');
     });
   }
-  if (copyCallbackUriBtn) {
-    copyCallbackUriBtn.addEventListener('click', () => {
-      copyTextReliable(DB.getRedirectUri(), copyCallbackUriBtn, 'Copy URL');
+  if (googleClientIdInput) {
+    googleClientIdInput.addEventListener('input', () => {
+      const idVal = googleClientIdInput.value.trim();
+      const check = validateOAuthCredentials(idVal);
+      if (check.valid) {
+        DB.setConfiguredClientId(idVal);
+      }
+      updateAuthSdkBadge();
     });
   }
-  if (authCallbackCode) {
-    authCallbackCode.addEventListener('click', () => {
-      copyTextReliable(DB.getRedirectUri(), copyCallbackUriBtn, 'Copy URL');
+  if (googleApiKeyInput) {
+    googleApiKeyInput.addEventListener('change', () => {
+      DB.setConfiguredApiKey(googleApiKeyInput.value.trim());
+    });
+  }
+  if (googleClearApiKeyBtn) {
+    googleClearApiKeyBtn.addEventListener('click', () => {
+      if (googleApiKeyInput) googleApiKeyInput.value = '';
+      DB.setConfiguredApiKey('');
+      if (googleAuthError) googleAuthError.hidden = true;
+      updateAuthSdkBadge();
     });
   }
   if (googleSaveClientIdBtn) {
@@ -7990,20 +7983,16 @@
   }
   if (googleClearIdBtn) {
     googleClearIdBtn.addEventListener('click', async () => {
-      activeAuthRunToken += 1;
       setAuthButtonsBusy(false);
       if (googleClientIdInput) googleClientIdInput.value = '';
+      if (googleApiKeyInput) googleApiKeyInput.value = '';
       DB.setConfiguredClientId('');
+      DB.setConfiguredApiKey('');
       await DB.signOut().catch(() => {});
-      if (googleAuthLiveBox) googleAuthLiveBox.hidden = true;
-      if (webAuthFallbackRow) webAuthFallbackRow.hidden = true;
       if (googleAuthError) googleAuthError.hidden = true;
-      if (authClientCheckBadge) {
-        authClientCheckBadge.textContent = 'Enter Client ID';
-        authClientCheckBadge.className = 'compute-pill';
-      }
+      updateAuthSdkBadge();
       if (googleAuthStatus) {
-        googleAuthStatus.textContent = 'Cleared saved Client ID and cached session. Paste your active Client ID above.';
+        googleAuthStatus.textContent = 'Cleared saved Client ID and session. Paste your active Client ID above.';
       }
     });
   }
@@ -8012,7 +8001,6 @@
   }
   if (enterLocalModeBtn) {
     enterLocalModeBtn.addEventListener('click', () => {
-      activeAuthRunToken += 1;
       setAuthButtonsBusy(false);
       enterLocalWorkspaceOnly();
     });
@@ -8051,18 +8039,21 @@
   }
 
   // =========================================================================
-  // Application Boot (Zero Local Storage · Cloud Scan + Client ID Gate)
+  // Application Boot (Official Google Drive Quickstart GAPI/GIS Gate)
   // =========================================================================
   async function initApp() {
     await DB.purgeLegacyLocalStorage();
     if (authOriginCode) {
       authOriginCode.textContent = DB.getOriginUrl();
     }
-    if (authCallbackCode) {
-      authCallbackCode.textContent = DB.getRedirectUri();
-    }
     if (googleClientIdInput) {
       googleClientIdInput.value = DB.getConfiguredClientId();
+    }
+    if (googleApiKeyInput) {
+      googleApiKeyInput.value = DB.getConfiguredApiKey();
+    }
+    if (typeof DB.onSdkStatusChange === 'function') {
+      DB.onSdkStatusChange((sdk) => updateAuthSdkBadge(sdk));
     }
     await scanCloudAndBrowserEnvironment();
     setInterval(() => {
@@ -8076,38 +8067,7 @@
       }
     }, 3000);
 
-    // Automatically restore Drive connection if returning from Same-Tab OAuth redirect or page reload
-    const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const returnedFromOAuth = Boolean(urlParams && urlParams.get('oauth_connected') === '1');
-    if (returnedFromOAuth && typeof window !== 'undefined' && window.history?.replaceState) {
-      urlParams.delete('oauth_connected');
-      const cleanQs = urlParams.toString();
-      const cleanUrl = `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}${window.location.hash || ''}`;
-      window.history.replaceState({}, '', cleanUrl);
-    }
-
-    const restored = await DB.restoreServerOAuthSession();
-    if (restored?.restoreError) {
-      showGoogleAuthGate('Post-login Google Drive verification failed:', restored.restoreError);
-    } else if (restored && restored.ping?.responding) {
-      try {
-        await applyConnectedDriveSession(restored);
-      } catch (err) {
-        showGoogleAuthGate('Drive connected, but workspace opening hit an error:', err?.message || String(err));
-      }
-    } else if (restored) {
-      showGoogleAuthGate(
-        'Signed in to Google, but Drive ping failed:',
-        restored.ping?.message || 'Google Drive API did not respond cleanly.'
-      );
-    } else if (returnedFromOAuth) {
-      showGoogleAuthGate(
-        'Returned from Google confirmation, but no active Drive session was found:',
-        'Ensure cookies/session are intact or server did not restart cleanly before clicking Connect Google Drive (Web) again.'
-      );
-    } else {
-      showGoogleAuthGate();
-    }
+    showGoogleAuthGate();
     resizeCanvas();
   }
 

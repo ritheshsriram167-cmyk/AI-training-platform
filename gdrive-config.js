@@ -2,19 +2,19 @@
   'use strict';
 
   /**
-   * Public Google OAuth 2.0 (Client ID Only) & Drive DB configuration.
-   * Enter your Google Cloud OAuth Client ID directly in the
-   * "Connect with Google" login screen (no Client Secret required).
+   * Official Google Drive API JavaScript Quickstart Configuration (GIS + GAPI).
+   * Reference: https://developers.google.com/workspace/drive/api/quickstart/js
+   *
+   * Uses OAuth 2.0 Client ID only (no Client Secret and no API Key required by default,
+   * avoiding API key HTTP-referrer or service restriction errors on localhost/tunnels).
    */
   root.GDRIVE_APP_CONFIG = {
-    authMode: 'client_secret_oauth',
+    authMode: 'gis_gapi_quickstart',
     defaultClientId: '',
-    defaultClientSecret: '',
-    defaultRefreshToken: '',
+    defaultApiKey: '', // Leave empty unless explicitly using an unrestricted/localhost-whitelisted API Key
+    discoveryDoc: 'https://www.googleapis.com/discovery/v1/apis/drive/v3/rest',
     appFolderName: 'NeuralPlatform_DB',
     autoSyncIntervalMs: 10 * 60 * 1000, // 10 minutes
-    scopes: [
-      'https://www.googleapis.com/auth/drive.file',
-    ].join(' '),
+    scopes: 'https://www.googleapis.com/auth/drive.file',
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
