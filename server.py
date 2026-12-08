@@ -673,18 +673,41 @@ def check_and_apply_github_update():
     if not remote_full or local_full == remote_full:
         return {"updated": False, "commit": ACTIVE_UPDATER_INFO["currentCommit"]}
 
+    # Check if origin/main actually has incoming commits not yet in HEAD
+    inc_res = _run_git(["rev-list", "--count", "HEAD..origin/main"])
+    incoming_count = 0
+    if inc_res.returncode == 0:
+        try:
+            incoming_count = int((inc_res.stdout or "0").strip() or "0")
+        except ValueError:
+            incoming_count = 0
+    if incoming_count <= 0:
+        return {"updated": False, "commit": ACTIVE_UPDATER_INFO["currentCommit"]}
+
+    ahead_res = _run_git(["rev-list", "--count", "origin/main..HEAD"])
+    ahead_count = 0
+    if ahead_res.returncode == 0:
+        try:
+            ahead_count = int((ahead_res.stdout or "0").strip() or "0")
+        except ValueError:
+            ahead_count = 0
+
     diff_res = _run_git(["diff", "--name-only", f"{local_full}..{remote_full}"])
     changed = [ln.strip() for ln in diff_res.stdout.splitlines() if ln.strip()]
 
-    # Only pull/fast-forward or reset cleanly when no local dirty user edits block update
+    # Only pull/fast-forward, or reset only when local has zero unpushed commits
     pull_res = _run_git(["pull", "--ff-only", "origin", "main"], timeout=25)
-    if pull_res.returncode != 0:
+    if pull_res.returncode != 0 and ahead_count == 0:
         pull_res = _run_git(["reset", "--hard", "origin/main"], timeout=25)
 
     if pull_res.returncode != 0:
         err = (pull_res.stderr or pull_res.stdout or "git update failed").strip()[:180]
         ACTIVE_UPDATER_INFO["lastError"] = err
         return {"updated": False, "error": err}
+
+    new_local_full = _run_git(["rev-parse", "HEAD"]).stdout.strip()
+    if new_local_full == local_full:
+        return {"updated": False, "commit": ACTIVE_UPDATER_INFO["currentCommit"]}
 
     ACTIVE_UPDATER_INFO["currentCommit"] = rem_ref.stdout.strip()
     ACTIVE_UPDATER_INFO["lastUpdatedAt"] = ACTIVE_UPDATER_INFO["lastCheckedAt"]
