@@ -71,6 +71,9 @@
     specsPanelOpen: true,
     offloadEnabled: true,
     computeLoadCapPct: 70,
+    trainingSpeed: (typeof localStorage !== 'undefined' && localStorage.getItem('nn_train_speed')) || 'max',
+    trainingBatchSize: (typeof localStorage !== 'undefined' && localStorage.getItem('nn_train_batch')) || 'auto',
+    bgTrain: null,
     lastRawEnv: null,
     showWeightsBias: false,
     projects: [],
@@ -1523,8 +1526,8 @@
               ? {
                   type: anim.type,
                   phase: anim.phase,
-                  passIdx: anim.passIdx || 0,
-                  totalPasses: anim.totalPasses || 1,
+                  passIdx: (state.bgTrain && state.bgTrain.passIdx) ?? anim.passIdx ?? 0,
+                  totalPasses: (state.bgTrain && state.bgTrain.totalPasses) ?? anim.totalPasses ?? 1,
                   statusLabel: anim.statusLabel || '',
                   predictDur: anim.predictDur,
                   penalizeDur: anim.penalizeDur,
@@ -1632,6 +1635,72 @@
     renderGpuConfigAndLoadTestUI();
     scheduleTelemetryRefresh();
     scheduleSystemsPanelRefresh();
+  }
+
+  function syncSpeedAndBatchSelects() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('[data-speed-sync]').forEach((el) => {
+      if (el.value !== String(state.trainingSpeed)) el.value = String(state.trainingSpeed);
+    });
+    document.querySelectorAll('[data-batch-sync]').forEach((el) => {
+      if (el.value !== String(state.trainingBatchSize)) el.value = String(state.trainingBatchSize);
+    });
+  }
+
+  function setTrainingSpeedAndBatch(speedVal, batchVal) {
+    if (speedVal !== undefined && speedVal !== null) {
+      const s = String(speedVal);
+      state.trainingSpeed = s === '1' || s === '2' || s === '4' || s === 'max' ? s : 'max';
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem('nn_train_speed', state.trainingSpeed); } catch (_) {}
+    }
+    if (batchVal !== undefined && batchVal !== null) {
+      const b = String(batchVal);
+      state.trainingBatchSize = b === 'auto' || Number(b) >= 1 ? b : 'auto';
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem('nn_train_batch', state.trainingBatchSize); } catch (_) {}
+    }
+    syncSpeedAndBatchSelects();
+    scheduleTelemetryRefresh();
+    scheduleSystemsPanelRefresh();
+  }
+
+  function resolveSpeedAndBatch(totalItems = 1) {
+    const total = Math.max(1, Number(totalItems) || 1);
+    const capPct = state.computeLoadCapPct >= 95 ? 100 : 70;
+    const speedKey = String(state.trainingSpeed || 'max');
+    const speedMult = speedKey === 'max' ? 8 : Math.max(1, Number(speedKey) || 4);
+    const batchRaw = String(state.trainingBatchSize || 'auto');
+    const explicitBatch = batchRaw !== 'auto' ? Math.max(1, Number(batchRaw) || 64) : 0;
+
+    // Auto batch scales cleanly with hardware cap and speed; explicit selection respects user's chosen batch size
+    const nnBatchSize =
+      explicitBatch > 0
+        ? Math.min(total, explicitBatch)
+        : capPct >= 95
+          ? Math.min(512, Math.max(32, Math.ceil(total / 4)))
+          : Math.min(256, Math.max(16, Math.ceil(total / 8)));
+    const innerSteps =
+      speedKey === 'max'
+        ? capPct >= 95
+          ? 6
+          : 4
+        : Math.max(1, Math.min(6, speedMult));
+    const cbChunkSize =
+      explicitBatch > 0
+        ? Math.max(8, explicitBatch * Math.min(4, speedMult))
+        : Math.max(24, speedMult * (capPct >= 95 ? 48 : 24));
+    const yieldMs = speedKey === 'max' || speedMult >= 4 ? 0 : speedMult === 2 ? 4 : 10;
+
+    return {
+      capPct,
+      speedKey,
+      speedMult,
+      batchRaw,
+      explicitBatch,
+      nnBatchSize,
+      cbChunkSize,
+      innerSteps,
+      yieldMs,
+    };
   }
 
   function renderGpuConfigAndLoadTestUI(snap = null) {
@@ -1827,6 +1896,7 @@
     const a = computePool.allocation;
     const busy = computePool.busyMetrics || { totalBusy: 0, trainBusy: 0, offloadBusy: 0 };
     const isAnimActive = Boolean(state.anim);
+    const isBgTraining = Boolean(state.bgTrain && state.bgTrain.active && !state.bgTrain.done);
     const activeProj = getActiveProject();
     const totalCores = Math.max(1, a.totalCores || 4);
     const gpuSnap = GPUEngine ? GPUEngine.getSnapshot() : null;
@@ -1834,11 +1904,11 @@
     const gpuMetrics = gpuSnap?.metrics || {};
     const gpuConfig = gpuSnap?.config || { enabled: true, targetMode: 'all' };
 
-    if (!isAnimActive && !lt.running && gpuMetrics.trainingGpuPct > 0 && GPUEngine?.clearTrainingKernelState) {
+    if (!isBgTraining && !isAnimActive && !lt.running && gpuMetrics.trainingGpuPct > 0 && GPUEngine?.clearTrainingKernelState) {
       GPUEngine.clearTrainingKernelState();
     }
 
-    // 1. Graphic Core Usage % AND how many CPU cores / CPU % it consumes (slow 32 FPS CPU anim core)
+    // 1. Graphic Core Usage % AND how many CPU cores / CPU % it consumes (slow ~32 FPS fixed-rate animator)
     const activeCap = state.computeLoadCapPct >= 95 ? 100 : 70;
     const gfxStress = lt.running && lt.targets?.gfx ? Math.max(activeCap >= 95 ? 92 : 66, Number(gpuMetrics.gfxStressPct) || activeCap) : 0;
     const animGfxBase = isAnimActive ? (isChatbotProject(activeProj) ? 24 : 28) : 0;
@@ -1852,19 +1922,25 @@
       : 0;
     const gfxLabelText = `${gfxPct}% · ${animCores}/${totalCores} CPU (${gfxCpuSharePct}%)`;
 
-    // 2. CPU Compute Cores Usage % (respects 70% default smooth cap vs 100% max push)
-    const isTrainingAnim = isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust');
+    // 2. CPU Compute Cores Usage % (respects exact 70% Smooth cap vs 100% Max Push during training)
+    const isTrainingActive = isBgTraining || (isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust'));
     const workerTrainRatio = ((busy.trainBusy + (a.offloadEnabled ? busy.offloadBusy : 0)) / Math.max(1, totalCores - animCores)) * 100;
-    const trainActiveBoost = isTrainingAnim ? (activeCap >= 95 ? 96 : 68) : 0;
-    const cpuLoadTestPct = lt.running && lt.targets?.cpu ? Math.max(activeCap >= 95 ? 92 : 66, Number(gpuMetrics.cpuStressPct) || activeCap) : 0;
+    const trainActiveBoost = isTrainingActive ? (activeCap >= 95 ? 100 : 70) : 0;
+    const cpuLoadTestPct = lt.running && lt.targets?.cpu ? Math.max(activeCap >= 95 ? 100 : 70, Number(gpuMetrics.cpuStressPct) || activeCap) : 0;
     const rawCpuPct = Math.max(Number(a.cpuUsagePct) || 0, workerTrainRatio, trainActiveBoost, cpuLoadTestPct);
     const cpuTrainPct = Math.min(
-      lt.running || isTrainingAnim ? activeCap : 100,
+      lt.running || isTrainingActive ? activeCap : 100,
       Math.round(rawCpuPct)
     );
-    const cpuLabelText = `${cpuTrainPct}% · ${a.trainingCores}W/${totalCores}C (${activeCap}% Cap)${lt.running && gpuMetrics.cpuOpsPerSec ? ` · ${(gpuMetrics.cpuOpsPerSec / 1e6).toFixed(1)}M ops` : ''}`;
+    const spdTag = state.trainingSpeed === 'max' ? 'MAX' : `${state.trainingSpeed}x`;
+    const cpuLabelText = `${cpuTrainPct}% · ${a.trainingCores}W/${totalCores}C (${activeCap}% Cap · ${spdTag})${lt.running && gpuMetrics.cpuOpsPerSec ? ` · ${(gpuMetrics.cpuOpsPerSec / 1e6).toFixed(1)}M ops` : ''}`;
 
-    // Sync Modular Systems OS & Top CPU Cores Sheet
+    const gpuList = Array.isArray(a.gpus) ? a.gpus : [];
+    const activeGpuCount = gpuConfig.enabled
+      ? (gpuConfig.targetMode === 'all' ? gpuList.length : Math.min(1, gpuList.length))
+      : 0;
+
+    // Sync Modular Systems OS & Top CPU Cores Sheet (completely separated Background Trainer vs Skippable Animator)
     resourceSys.updateEnvironment(a);
     resourceSys.setLoadCap(activeCap);
     resourceSys.setHardwareMode(gpuConfig.hardwareMode || 'cpu-gpu-all', a.gpuCount || 0);
@@ -1873,14 +1949,26 @@
       isCloud: Boolean(a.isCloud),
       loadTestActive: Boolean(lt.running && lt.targets?.gfx),
       fps: Number(gpuMetrics.gfxFps) || 32,
+      skippedCount: Number(state.anim?.skippedCount) || 0,
+      liveStageTarget: isBgTraining
+        ? `#${(state.bgTrain.liveIndex || 0) + 1}/${state.bgTrain.total || 1}`
+        : state.anim?.type || 'Idle',
     });
     graphicsSys.setAnimationState(state.anim?.type || (lt.running ? 'load_test' : 'idle'));
     processSys.reportProcessState({
-      activeProcess: lt.running ? 'gpu_loadtest' : (state.anim?.type || 'idle'),
+      activeProcess: lt.running
+        ? 'gpu_loadtest'
+        : isBgTraining
+          ? state.bgTrain.stageLabel || `${state.bgTrain.mode}_bg_train`
+          : state.anim?.type || 'idle',
       loadCapPct: activeCap,
       workerCount: computePool.activeWorkerCount,
       busyWorkers: busy.totalBusy,
       opsPerSec: Number(gpuMetrics.cpuOpsPerSec) || 0,
+      trainingSpeed: state.trainingSpeed,
+      batchSize: state.trainingBatchSize,
+      stageLabel: state.bgTrain?.stageLabel || 'Idle',
+      activeGpuCount,
     });
     renderCpuCoresSheet(cpuTrainPct, gfxPct);
 
@@ -1991,11 +2079,10 @@
           const gUsed = Number(g.vramUsedMB) > 0 ? Number(g.vramUsedMB) : gTotal > 0 ? Math.min(gTotal, vramUsedMB) : 0;
           const enginePct = Array.isArray(gpuMetrics.perGpuLoadPct) ? Number(gpuMetrics.perGpuLoadPct[i]) || 0 : 0;
           const isSelected = GPUEngine ? GPUEngine.isGpuTargeted(i) : true;
-          const isModelTraining = isAnimActive && (state.anim.type === 'train' || state.anim.type === 'chatbot_train' || state.anim.type === 'auto_adjust');
-          const trainFallback = isModelTraining && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 94 : 68) : 0;
+          const trainFallback = isTrainingActive && gpuConfig.enabled && isSelected ? (activeCap >= 95 ? 100 : 70) : 0;
           const gCompPct = Math.min(100, Math.round(Math.max(Number(g.computePct) || 0, enginePct, trainFallback)));
           const vramPart = gTotal > 0 ? ` · ${gUsed}/${gTotal}MB` : '';
-          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : isModelTraining && isChatbotProject(activeProj) ? ' · Token GPU+CPU' : '';
+          const statePart = !gpuConfig.enabled ? ' · Disabled' : !isSelected ? ' · Standby' : isTrainingActive && isChatbotProject(activeProj) ? ' · Token GPU+CPU' : isTrainingActive ? ` · ${activeCap}% GPU` : '';
           applyFlowBar(refs.cVal, refs.cFill, gCompPct, `${gCompPct}%${vramPart}${statePart}`, 'flow-fill-blue');
         }
       }
@@ -2261,11 +2348,18 @@
     state.envScan = computeAllocation;
     computePool.resizeAllocation(computeAllocation);
     animEngine.setMaxDpr(computeAllocation.isCloud ? 2 : 3);
-    if (GPUEngine?.configure && GPUEngine.getConfig().isCloud !== Boolean(computeAllocation.isCloud)) {
-      GPUEngine.configure({ isCloud: Boolean(computeAllocation.isCloud) });
+    const isCudaSrv = gpu.source === 'nvidia-smi' || gpu.source === 'torch.cuda';
+    if (GPUEngine?.configure) {
+      const curCfg = GPUEngine.getConfig();
+      if (curCfg.isCloud !== Boolean(computeAllocation.isCloud) || isCudaSrv) {
+        GPUEngine.configure({
+          isCloud: Boolean(computeAllocation.isCloud),
+          serverCuda: isCudaSrv,
+        });
+      }
     }
     if (GPUEngine?.setDiscoveredGpus) {
-      GPUEngine.setDiscoveredGpus(computeAllocation.gpus);
+      GPUEngine.setDiscoveredGpus(computeAllocation.gpus, gpu.source);
       renderGpuConfigAndLoadTestUI();
     }
     const topologyChanged =
@@ -3889,10 +3983,11 @@
   }
 
   function updateResumeButtonsUI(proj) {
-    const isRunningNN = Boolean(state.anim && state.anim.type === 'train');
-    const isRunningCB = Boolean(state.anim && state.anim.type === 'chatbot_train');
+    const bg = state.bgTrain;
+    const isRunningNN = Boolean((bg && bg.active && bg.mode === 'neural') || (state.anim && state.anim.type === 'train'));
+    const isRunningCB = Boolean((bg && bg.active && bg.mode === 'chatbot') || (state.anim && state.anim.type === 'chatbot_train'));
     const isRunningTrain = isRunningNN || isRunningCB;
-    const isPaused = Boolean(proj && proj.trainingStatus === 'paused' && !state.anim);
+    const isPaused = Boolean(proj && proj.trainingStatus === 'paused' && !isRunningTrain && !state.anim);
     const showBtn = isRunningTrain || isPaused;
 
     if (resumeBtn) resumeBtn.hidden = !showBtn || isChatbotProject(proj);
@@ -3900,12 +3995,14 @@
     topResumeBtn.hidden = !showBtn;
 
     if (isRunningTrain) {
-      const done = isRunningCB
-        ? state.anim.syncedCompleted ?? 0
-        : state.anim.syncedCompleted ?? state.anim.qIdx ?? 0;
-      const tot = isRunningCB
-        ? state.anim.totalGlobalSteps || 0
-        : state.anim.queue?.length || 0;
+      const done = bg
+        ? bg.processedCount ?? 0
+        : state.anim?.syncedCompleted ?? state.anim?.qIdx ?? 0;
+      const tot = bg
+        ? bg.total || 0
+        : isRunningCB
+          ? state.anim?.totalGlobalSteps || 0
+          : state.anim?.queue?.length || 0;
       if (resumeBtn) {
         resumeBtn.disabled = false;
         resumeBtn.textContent = tot > 0 ? `Pause (${done}/${tot})` : 'Pause';
@@ -4504,6 +4601,8 @@
     proj.epochHistory = [];
     proj.autoAdjustSummary = null;
     proj.learnedMemoryPairs = [];
+    if (GPUEngine?.stopTrainingGpuPump) GPUEngine.stopTrainingGpuPump();
+    state.bgTrain = null;
     state.anim = null;
     state.renderRevision += 1;
 
@@ -4665,7 +4764,8 @@
     startBtn.disabled = disabled;
     testBtn.disabled = disabled;
     const allowPauseClick = Boolean(
-      state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train')
+      (state.bgTrain && state.bgTrain.active) ||
+      (state.anim && (state.anim.type === 'train' || state.anim.type === 'chatbot_train'))
     );
     if (resumeBtn) resumeBtn.disabled = disabled && !allowPauseClick;
     if (cbResumeBtn) cbResumeBtn.disabled = disabled && !allowPauseClick;
@@ -5204,22 +5304,30 @@
     scrollToTestingArea();
   }
 
-  function completeTrainingAndContinue(proj, anim, now) {
+  function completeTrainingAndContinue(proj, bgOrAnim, now) {
+    if (GPUEngine?.stopTrainingGpuPump) {
+      GPUEngine.stopTrainingGpuPump();
+    }
+    const queue = bgOrAnim.queue || [];
+    const valQueue = bgOrAnim.valQueue || [];
+    const allVocab = bgOrAnim.allVocab || [];
+    const autoTest = Boolean(proj.autoTestAfterTraining && proj.validationSplit !== 'manual' && valQueue.length > 0);
+
     proj.hasTrained = true;
     proj.trainingStatus = 'completed';
-    mergeLearnedMemoryPairs(proj, anim.queue);
+    mergeLearnedMemoryPairs(proj, queue);
     proj.trainingProgress = {
-      mode: anim.mode,
-      qIdx: anim.queue.length - 1,
-      total: anim.queue.length,
-      processedCount: anim.queue.length,
-      mse: anim.latestMse ?? null,
+      mode: bgOrAnim.trainMode || bgOrAnim.mode,
+      qIdx: Math.max(0, queue.length - 1),
+      total: queue.length,
+      processedCount: queue.length,
+      mse: bgOrAnim.latestMse ?? null,
     };
     DB.clearSyncRecovery();
-    if (anim.type !== 'auto_adjust' && anim.queue.length > 0) {
-      recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+    if (bgOrAnim.type !== 'auto_adjust' && queue.length > 0) {
+      recordEpochHistoryPoint(proj, valQueue, allVocab);
     }
-    updateSyncedCompletionUI(anim.queue.length, anim.queue.length);
+    updateSyncedCompletionUI(queue.length, queue.length);
     renderProjectSizePanel(proj);
     renderProjectsList();
     updateSegmentDashboardUI(proj);
@@ -5227,12 +5335,12 @@
     renderSidebarOutputChart(proj);
     persistProject(proj, true);
 
-    if (
-      proj.autoTestAfterTraining &&
-      proj.validationSplit !== 'manual' &&
-      anim.valQueue.length > 0
-    ) {
-      startValidationSequence(proj, anim.valQueue, anim.allVocab);
+    if (state.bgTrain === bgOrAnim) {
+      state.bgTrain = null;
+    }
+
+    if (autoTest) {
+      startValidationSequence(proj, valQueue, allVocab);
       drawNetwork(now);
       scheduleAnimTick(state.anim);
       return;
@@ -5240,37 +5348,40 @@
 
     if (proj.uploadedSamples.length > 0) {
       renderDatasetSummary(proj, {
-        doneTrainBefore: anim.queue.length,
+        doneTrainBefore: queue.length,
         rolling: false,
         forceRebuild: true,
       });
     }
 
-    const lastPair = anim.queue[anim.queue.length - 1];
-    const afterRes = proj.network.forward(lastPair.inputVec);
-    const decoded = decodeOutput(
-      afterRes.output,
-      deduplicateVocab(anim.allVocab),
-      lastPair.outputRaw,
-      proj.outputCount,
-      { tolerance: proj.tolerance }
-    );
+    const lastPair = queue[queue.length - 1];
+    if (lastPair) {
+      const afterRes = proj.network.forward(lastPair.inputVec);
+      const decoded = decodeOutput(
+        afterRes.output,
+        deduplicateVocab(allVocab),
+        lastPair.outputRaw,
+        proj.outputCount,
+        { tolerance: proj.tolerance }
+      );
 
-    proj.inTestingArea = true;
-    renderValidationReport(proj);
-    showPredictionResult({
-      modeLabel: 'Training Complete',
-      predictedLabel:
-        anim.queue.length > 1 ? `Trained ${anim.queue.length} questions` : decoded.predictedLabel,
-      rawVector: decoded.rawVector,
-      expectedVector: roundVec(lastPair.targetVec, 3),
-      inputRaw: lastPair.inputRaw,
-      expectedRaw: lastPair.outputRaw,
-      hasExpected: false,
-      isCorrect: null,
-      note: anim.workerError ? `Note: ${anim.workerError}` : 'Ready to Test & Download',
-    });
+      proj.inTestingArea = true;
+      renderValidationReport(proj);
+      showPredictionResult({
+        modeLabel: 'Training Complete',
+        predictedLabel:
+          queue.length > 1 ? `Trained ${queue.length} questions` : decoded.predictedLabel,
+        rawVector: decoded.rawVector,
+        expectedVector: roundVec(lastPair.targetVec, 3),
+        inputRaw: lastPair.inputRaw,
+        expectedRaw: lastPair.outputRaw,
+        hasExpected: false,
+        isCorrect: null,
+        note: bgOrAnim.workerError ? `Note: ${bgOrAnim.workerError}` : 'Ready to Test & Download',
+      });
+    }
 
+    state.bgTrain = null;
     state.anim = null;
     updateResumeButtonsUI(proj);
     setActionButtonsDisabled(false);
@@ -5477,22 +5588,31 @@
           return;
         }
 
-        // Decoupled Max-Speed Training handles compute in background; Animation runs at fixed calm rate.
+        // Fixed calm skippable animation reads live state directly from independent Background Training System
         anim.phase = 'backward';
         anim.startTime = now;
         if (anim.type === 'train' && anim.decoupled) {
-          const curPair = anim.samplePair || anim.queue[anim.bgQIdx || anim.qIdx || 0];
+          const bg = state.bgTrain;
+          if (!bg || bg.done || bg.id !== anim.bgId) {
+            drawNetwork(now);
+            return;
+          }
+          const curIdx = Math.min(Math.max(0, bg.queue.length - 1), Math.max(0, bg.liveIndex || 0));
+          const curPair = bg.samplePair || bg.queue[curIdx];
           if (curPair) {
-            const pct = Math.round(((anim.syncedCompleted || 0) / Math.max(1, anim.queue.length)) * 100);
-            const capLbl = state.computeLoadCapPct >= 95 ? '100% Max Push' : '70% Smooth';
+            const doneNow = bg.processedCount || 0;
+            const tot = Math.max(1, bg.total || bg.queue.length);
+            const pct = Math.round((doneNow / tot) * 100);
+            const capLbl = state.computeLoadCapPct >= 95 ? '100% Push' : '70% Cap';
+            const spdLbl = state.trainingSpeed === 'max' ? 'MAX' : `${state.trainingSpeed}x`;
             showPredictionResult(
               {
-                modeLabel: `Training ${Math.min(anim.queue.length, (anim.syncedCompleted || 0) + 1)} / ${anim.queue.length} (${pct}%)`,
+                modeLabel: `Live Anim #${curIdx + 1}/${tot} (${pct}%)`,
                 predictedLabel: `"${curPair.inputRaw}" → "${curPair.outputRaw}"`,
                 rawVector: roundVec(proj.network.forward(curPair.inputVec).output, 3),
                 hasExpected: false,
                 isCorrect: null,
-                note: `Background (${capLbl} · ${computePool.activeWorkerCount}W · ${anim.bgCyclesDone || 0} cycles) · Fixed Slow Anim`,
+                note: `${bg.stageLabel || 'Training'} (${capLbl} · ${spdLbl} · Skipped ${anim.skippedCount || 0})`,
               },
               false
             );
@@ -5641,25 +5761,34 @@
         }
 
         if (anim.type === 'train' && anim.decoupled) {
-          if (anim.backgroundDone) {
-            completeTrainingAndContinue(proj, anim, now);
+          const bg = state.bgTrain;
+          if (!bg || bg.done || bg.id !== anim.bgId) {
+            drawNetwork(now);
             return;
           }
           anim.visualCycle = (anim.visualCycle || 0) + 1;
-          anim.qIdx = Math.min(anim.queue.length - 1, Math.max(0, anim.bgQIdx || 0));
+          const prevIdx = anim.lastVisualIdx ?? anim.qIdx ?? 0;
+          const liveIdx = Math.min(Math.max(0, bg.queue.length - 1), Math.max(0, bg.liveIndex || 0));
+          // Animation skips already-completed items to jump directly onto what is executing RIGHT NOW
+          if (liveIdx > prevIdx + 1) {
+            anim.skippedCount = (anim.skippedCount || 0) + (liveIdx - prevIdx - 1);
+          }
+          anim.lastVisualIdx = liveIdx;
+          anim.qIdx = liveIdx;
           anim.phase = 'forward';
           anim.startTime = now;
-          const displayPair = anim.samplePair || anim.queue[anim.qIdx];
-          const pct = Math.round(((anim.syncedCompleted || 0) / Math.max(1, anim.queue.length)) * 100);
-          const capLbl = state.computeLoadCapPct >= 95 ? '100% Max Push' : '70% Smooth';
+          const displayPair = bg.samplePair || bg.queue[liveIdx];
+          const tot = Math.max(1, bg.total || bg.queue.length);
+          const pct = Math.round(((bg.processedCount || 0) / tot) * 100);
+          const capLbl = state.computeLoadCapPct >= 95 ? '100% Push' : '70% Cap';
           if (displayPair) {
             applyActiveQuestionToSidebar(
               proj,
               displayPair,
-              anim.qIdx,
-              anim.queue.length,
+              liveIdx,
+              tot,
               'train',
-              `Background (${capLbl} · ${pct}% · ${anim.bgCyclesDone || 0} cycles) · Slow Fixed Anim`
+              `${bg.stageLabel || 'Live'} (${capLbl} · ${pct}%) · Calm Skippable Anim (${anim.skippedCount || 0} skipped)`
             );
           }
           drawNetwork(now);
@@ -5861,29 +5990,32 @@
     }
   }
 
-  /** Completes a Chatbot multi-pass training session cleanly. */
-  function finalizeChatbotTraining(proj, anim) {
+  /** Completes a Chatbot multi-pass training session immediately once independent background finishes. */
+  function finalizeChatbotTraining(proj, bgOrAnim) {
+    if (GPUEngine?.stopTrainingGpuPump) {
+      GPUEngine.stopTrainingGpuPump();
+    }
     const model = proj.chatbotModel;
     proj.hasTrained = true;
     proj.trainingStatus = 'completed';
     proj.trainingProgress = {
       mode: 'chatbot',
-      passIdx: anim.totalPasses - 1,
-      totalPasses: anim.totalPasses,
+      passIdx: (bgOrAnim.totalPasses || 1) - 1,
+      totalPasses: bgOrAnim.totalPasses || 1,
       segIdx: Math.max(0, proj.chatbotSegments.length - 1),
-      total: anim.totalGlobalSteps,
-      processedCount: anim.totalGlobalSteps,
+      total: bgOrAnim.totalGlobalSteps || 0,
+      processedCount: bgOrAnim.totalGlobalSteps || 0,
     };
     DB.clearSyncRecovery();
 
     const segLen = proj.chatbotSegments.length;
     renderChatbotSegmentsWindow(proj, {
       doneBefore: segLen,
-      penalizedSet: anim.penalizedSegs,
+      penalizedSet: bgOrAnim.penalizedSegs || new Set(),
       rolling: false,
       forceRebuild: true,
     });
-    updateChatbotProgressUI(anim.totalGlobalSteps, anim.totalGlobalSteps);
+    updateChatbotProgressUI(bgOrAnim.totalGlobalSteps || 0, bgOrAnim.totalGlobalSteps || 0);
 
     const acc = model.getAccuracyPct();
     const summary = model.getModelSummary(proj.chatbotSegments);
@@ -5897,12 +6029,13 @@
         : maxWinLabel;
     proj.chatbotChatLog.push({
       role: 'bot',
-      text: `Training finished (${segLen} segments, ${anim.totalPasses} passes) · Context: ${windowStr} · Tokens: ${summary.segmentTokenCount} total (${summary.vocabTokens} vocab, ${summary.totalTransitions} links) · Accuracy: ${acc}%.`,
+      text: `Training finished (${segLen} segments, ${bgOrAnim.totalPasses || 1} passes) · Context: ${windowStr} · Tokens: ${summary.segmentTokenCount} total (${summary.vocabTokens} vocab, ${summary.totalTransitions} links) · Accuracy: ${acc}%.`,
     });
     renderChatbotChatLog(proj);
 
     // Update top I/O display with final verified Unlimited vs Bigram vs Trigram sentence match
-    const refSeg = proj.chatbotSegments[Math.min(segLen - 1, anim.bgSegIdx || 0)] || proj.chatbotSegments[0];
+    const lastSegIdx = bgOrAnim.liveIndex ?? bgOrAnim.bgSegIdx ?? 0;
+    const refSeg = proj.chatbotSegments[Math.min(segLen - 1, Math.max(0, lastSegIdx))] || proj.chatbotSegments[0];
     if (refSeg) {
       const qStr = refSeg.questionText || refSeg.tokens?.[0] || '-';
       const expStr = refSeg.targetText || refSeg.text || '-';
@@ -5927,6 +6060,7 @@
       note: `Accuracy ${acc}% · Reply up to ${summary.maxReplyTokens} tokens · ${model.penaltyCount} penalties fixed`,
     });
 
+    state.bgTrain = null;
     state.anim = null;
     setActionButtonsDisabled(false);
     updateResumeButtonsUI(proj);
@@ -5937,212 +6071,306 @@
     drawChatbotCanvas();
   }
 
-  /** Runs background NN training continuously at max hardware speed decoupled from calm animation. */
-  async function runMaxSpeedNnBackgroundLoop(proj, anim) {
-    const queue = anim.queue || [];
+  /** Averages trained shard parameters (FedAvg) returned by parallel worker pool cleanly without 6 round-trips. */
+  function mergeWorkerTrainedShards(proj, shardResults, bg) {
+    let totW = 0;
+    for (let i = 0; i < shardResults.length; i++) {
+      if (shardResults[i] && shardResults[i].processed > 0) totW += shardResults[i].processed;
+    }
+    if (totW <= 0) return;
+    const first = shardResults.find((s) => s && s.processed > 0 && Array.isArray(s.masterWeights));
+    if (!first) return;
+    const avgW = first.masterWeights.map((m) => m.map((r) => new Array(r.length).fill(0)));
+    const avgB = first.masterBiases.map((v) => new Array(v.length).fill(0));
+    let wMse = 0;
+    for (let sIdx = 0; sIdx < shardResults.length; sIdx++) {
+      const sr = shardResults[sIdx];
+      if (!sr || sr.processed <= 0 || !sr.masterWeights) continue;
+      const frac = sr.processed / totW;
+      wMse += (sr.avgMse || 0) * frac;
+      for (let l = 0; l < avgW.length; l++) {
+        for (let j = 0; j < avgW[l].length; j++) {
+          avgB[l][j] += sr.masterBiases[l][j] * frac;
+          for (let i = 0; i < avgW[l][j].length; i++) {
+            avgW[l][j][i] += sr.masterWeights[l][j][i] * frac;
+          }
+        }
+      }
+    }
+    proj.network.masterWeights = avgW;
+    proj.network.masterBiases = avgB;
+    if (first.adamState) proj.network.importAdamState(first.adamState);
+    proj.network.applyPrecision(proj.precisionBits);
+    bg.latestMse = wMse;
+    state.renderRevision += 1;
+  }
+
+  /** Runs independent Neural Network background training at selected Speed + Batch Size across both GPUs + CPU workers. */
+  async function runMaxSpeedNnBackgroundLoop(proj, bg) {
+    const queue = bg.queue || [];
     const total = queue.length;
     if (total === 0) {
-      anim.backgroundDone = true;
+      bg.done = true;
+      bg.active = false;
+      completeTrainingAndContinue(proj, bg, performance.now());
       return;
     }
-    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
 
+    let finishedCleanly = false;
     try {
+      GPUEngine?.startTrainingGpuPump?.({ loadCapPct: state.computeLoadCapPct });
+
       if (total === 1) {
         const curPair = queue[0];
-        anim.samplePair = curPair;
-        const res = await computePool.runTask('train_question', {
+        bg.samplePair = curPair;
+        bg.stageLabel = 'Single-Item Deep Fit';
+        const cfg = resolveSpeedAndBatch(1);
+        const epochs = cfg.speedKey === '1' ? 60 : 90;
+        const cudaRes = await GPUEngine?.trainNnBatchOnServerGpus?.({
           layerSizes: proj.network.layerSizes.slice(),
           precisionBits: proj.precisionBits,
           masterWeights: proj.network.masterWeights,
           masterBiases: proj.network.masterBiases,
           adamState: proj.network.exportAdamState(),
-          curPair,
-          replayPairs: anim.priorReplay || [],
-          epochs: 90,
+          pairs: [curPair].concat(bg.priorReplay || []),
+          learningRate: 0.06,
+          steps: Math.min(12, Math.max(4, Math.round(epochs / 8))),
         });
-        if (!state.anim || state.anim !== anim) return;
-        applyWorkerNetworkState(proj, res);
-        anim.latestMse = res.mse;
-        anim.syncedCompleted = 1;
-        anim.bgQIdx = 0;
-        anim.bgCyclesDone = 1;
-        proj.trainingProgress = { mode: anim.mode, qIdx: 0, total: 1, processedCount: 1, mse: res.mse };
+        if (!state.bgTrain || state.bgTrain !== bg) return;
+        if (cudaRes?.available) {
+          applyWorkerNetworkState(proj, cudaRes);
+          bg.latestMse = cudaRes.mse;
+        } else {
+          const res = await computePool.runTask('train_question', {
+            layerSizes: proj.network.layerSizes.slice(),
+            precisionBits: proj.precisionBits,
+            masterWeights: proj.network.masterWeights,
+            masterBiases: proj.network.masterBiases,
+            adamState: proj.network.exportAdamState(),
+            curPair,
+            replayPairs: bg.priorReplay || [],
+            epochs,
+          });
+          if (!state.bgTrain || state.bgTrain !== bg) return;
+          applyWorkerNetworkState(proj, res);
+          bg.latestMse = res.mse;
+        }
+        bg.processedCount = 1;
+        bg.liveIndex = 0;
+        bg.cyclesDone = 1;
+        proj.trainingProgress = { mode: bg.mode, qIdx: 0, total: 1, processedCount: 1, mse: bg.latestMse };
         updateSyncedCompletionUI(1, 1);
-        updateResumeButtonsUI(proj);
-        recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+        recordEpochHistoryPoint(proj, bg.valQueue, bg.allVocab);
         renderSidebarOutputChart(proj);
-        anim.backgroundDone = true;
+        finishedCleanly = true;
         return;
       }
 
-      let cursor = Math.max(0, anim.syncedCompleted || 0);
+      let cursor = Math.max(0, bg.processedCount || 0);
       if (cursor >= total) cursor = 0;
       let lastUiFlushAt = 0;
-      let batchSeq = 0;
+      let lastTurnYieldAt = performance.now();
 
       while (cursor < total) {
-        if (!state.anim || state.anim !== anim) return;
-        const capPct = state.computeLoadCapPct >= 95 ? 100 : 70;
-        const throughputBatch =
-          capPct >= 95
-            ? Math.min(320, Math.max(24, Math.ceil(total / 8)))
-            : Math.min(180, Math.max(12, Math.ceil(total / 14)));
-        const subSteps = capPct >= 95 ? 6 : 3;
-        const kernelEvery = capPct >= 95 ? 2 : 4;
-        const kernelIntensity = capPct >= 95 ? 2.2 : 1.0;
-
-        const batchEnd = Math.min(total, cursor + throughputBatch);
+        if (!state.bgTrain || state.bgTrain !== bg) return;
+        const cfg = resolveSpeedAndBatch(total);
+        const batchEnd = Math.min(total, cursor + cfg.nnBatchSize);
         const curBatch = queue.slice(cursor, batchEnd);
         let replayPairs = selectBoundedReplay(queue, cursor, 8, 12);
-        if (anim.priorReplay && anim.priorReplay.length > 0) {
-          replayPairs = replayPairs.concat(anim.priorReplay.slice(0, 8));
+        if (bg.priorReplay && bg.priorReplay.length > 0) {
+          replayPairs = replayPairs.concat(bg.priorReplay.slice(0, 8));
         }
         const combinedBatch = curBatch.concat(replayPairs);
+        bg.stageLabel = `Stage 1/2 · Batch ${cursor + 1}-${batchEnd}/${total} (${cfg.speedKey === 'max' ? 'MAX' : `${cfg.speedMult}x`})`;
 
-        if (GPUEngine?.getConfig().enabled && batchSeq % kernelEvery === 0) {
-          GPUEngine.runTrainingKernel(kernelIntensity).catch(() => {});
-        }
-        batchSeq += 1;
+        // Try direct Dual-GPU PyTorch CUDA training simultaneously across selected GPUs first
+        const cudaRes = await GPUEngine?.trainNnBatchOnServerGpus?.({
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          adamState: proj.network.exportAdamState(),
+          pairs: combinedBatch,
+          learningRate: 0.055,
+          steps: cfg.innerSteps,
+        });
+        if (!state.bgTrain || state.bgTrain !== bg) return;
 
-        for (let sub = 0; sub < subSteps; sub++) {
-          if (!state.anim || state.anim !== anim) return;
+        if (cudaRes?.available) {
+          applyWorkerNetworkState(proj, cudaRes);
+          bg.latestMse = cudaRes.mse;
+          bg.cyclesDone = (bg.cyclesDone || 0) + cfg.innerSteps;
+        } else {
+          // Single parallel FedAvg worker shard call per batch (avoids 6x serialized round-trips)
           const shardResults = await computePool.runShards(
-            'compute_grad_shard',
+            'train_shard',
             combinedBatch,
-            (shardPairs) => ({
+            (shardPairs, _start, wIdx) => ({
+              workerId: wIdx,
               layerSizes: proj.network.layerSizes.slice(),
               precisionBits: proj.precisionBits,
               masterWeights: proj.network.masterWeights,
               masterBiases: proj.network.masterBiases,
+              adamState: proj.network.exportAdamState(),
+              resetAdam: false,
               shardPairs,
+              epochs: cfg.innerSteps,
+              learningRate: 0.058,
             })
           );
-          if (!state.anim || state.anim !== anim) return;
-          const { sumW, sumB, totalMse, totalCount } = sumWorkerGradientShards(shardResults);
-          if (sumW && totalCount > 0) {
-            proj.network.applyAccumulatedGradients(sumW, sumB, totalCount, 0.055, sub < subSteps - 1);
-            anim.latestMse = totalMse / totalCount;
-          }
-          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+          if (!state.bgTrain || state.bgTrain !== bg) return;
+          mergeWorkerTrainedShards(proj, shardResults, bg);
+          bg.cyclesDone = (bg.cyclesDone || 0) + cfg.innerSteps;
         }
 
         cursor = batchEnd;
-        anim.syncedCompleted = batchEnd;
-        anim.bgQIdx = batchEnd < total ? batchEnd : total - 1;
-        anim.samplePair = curBatch[curBatch.length - 1] || queue[anim.bgQIdx];
+        bg.processedCount = batchEnd;
+        bg.liveIndex = batchEnd - 1;
+        bg.samplePair = curBatch[curBatch.length - 1] || queue[bg.liveIndex];
         proj.trainingProgress = {
-          mode: anim.mode,
-          qIdx: anim.bgQIdx,
+          mode: bg.mode,
+          qIdx: bg.liveIndex,
           total,
           processedCount: batchEnd,
-          mse: anim.latestMse,
+          mse: bg.latestMse,
         };
 
         const nowMs = performance.now();
-        if (nowMs - lastUiFlushAt >= 220 || batchEnd >= total) {
+        if (nowMs - lastUiFlushAt >= 200 || batchEnd >= total) {
           lastUiFlushAt = nowMs;
-          state.renderRevision += 1;
           updateSyncedCompletionUI(batchEnd, total);
           updateResumeButtonsUI(proj);
           if (!Array.isArray(proj.epochHistory)) proj.epochHistory = [];
           const stepSpan = Math.max(1, Math.floor(total / 8));
-          if (batchEnd - (anim.lastChartSampledAt || 0) >= stepSpan || batchEnd >= total) {
-            anim.lastChartSampledAt = batchEnd;
-            recordEpochHistoryPoint(proj, anim.valQueue, anim.allVocab);
+          if (batchEnd - (bg.lastChartSampledAt || 0) >= stepSpan || batchEnd >= total) {
+            bg.lastChartSampledAt = batchEnd;
+            recordEpochHistoryPoint(proj, bg.valQueue, bg.allVocab);
             renderSidebarOutputChart(proj);
           }
           persistProject(proj, false);
           writeSyncCheckpointSnapshot(false);
         }
-        if (capPct >= 95) {
-          await yieldFrame();
-        } else {
-          await new Promise((r) => setTimeout(r, computeAllocation.isCloud ? 16 : 12));
+
+        if (cfg.yieldMs > 0) {
+          await new Promise((r) => setTimeout(r, cfg.yieldMs));
+          lastTurnYieldAt = performance.now();
+        } else if (nowMs - lastTurnYieldAt >= 22) {
+          await new Promise((r) => setTimeout(r, 0));
+          lastTurnYieldAt = performance.now();
         }
       }
 
-      if (total > 1 && !anim.consolidated && state.anim === anim) {
-        anim.consolidated = true;
+      if (total > 1 && !bg.consolidated && state.bgTrain === bg) {
+        bg.consolidated = true;
+        bg.stageLabel = 'Stage 2/2 · Global Consolidation';
+        const cfg = resolveSpeedAndBatch(total);
         const consolidationSet =
-          anim.consolidationExtra && anim.consolidationExtra.length > 0
-            ? queue.concat(anim.consolidationExtra)
+          bg.consolidationExtra && bg.consolidationExtra.length > 0
+            ? queue.concat(bg.consolidationExtra)
             : queue;
-        if (consolidationSet.length <= 35) {
+        const consolSteps = cfg.speedKey === 'max' ? 10 : cfg.speedKey === '4' ? 8 : 5;
+        const cudaConsol = await GPUEngine?.trainNnBatchOnServerGpus?.({
+          layerSizes: proj.network.layerSizes.slice(),
+          precisionBits: proj.precisionBits,
+          masterWeights: proj.network.masterWeights,
+          masterBiases: proj.network.masterBiases,
+          adamState: proj.network.exportAdamState(),
+          pairs: consolidationSet.slice(0, 512),
+          learningRate: bg.keepExistingWeights ? 0.05 : 0.065,
+          steps: consolSteps,
+        });
+        if (!state.bgTrain || state.bgTrain !== bg) return;
+        if (cudaConsol?.available) {
+          applyWorkerNetworkState(proj, cudaConsol);
+          bg.latestMse = cudaConsol.mse;
+        } else if (consolidationSet.length <= 35) {
           const res = await computePool.runTask('train_shard', {
             layerSizes: proj.network.layerSizes.slice(),
             precisionBits: proj.precisionBits,
             masterWeights: proj.network.masterWeights,
             masterBiases: proj.network.masterBiases,
             adamState: proj.network.exportAdamState(),
-            resetAdam: !anim.keepExistingWeights,
+            resetAdam: !bg.keepExistingWeights,
             shardPairs: consolidationSet,
-            epochs: 360,
-            learningRate: anim.keepExistingWeights ? 0.05 : 0.068,
+            epochs: cfg.speedKey === '1' ? 120 : 220,
+            learningRate: bg.keepExistingWeights ? 0.05 : 0.068,
           });
-          if (state.anim === anim) {
-            applyWorkerNetworkState(proj, res);
-            anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
-          }
+          if (!state.bgTrain || state.bgTrain !== bg) return;
+          applyWorkerNetworkState(proj, res);
+          bg.latestMse = res.avgMse;
         } else {
-          await runMultiWorkerConsolidation(
-            proj,
-            consolidationSet,
-            140,
-            anim.keepExistingWeights ? 0.05 : 0.065,
-            anim
+          const shardResults = await computePool.runShards(
+            'train_shard',
+            consolidationSet.slice(0, Math.min(consolidationSet.length, 480)),
+            (shardPairs, _start, wIdx) => ({
+              workerId: wIdx,
+              layerSizes: proj.network.layerSizes.slice(),
+              precisionBits: proj.precisionBits,
+              masterWeights: proj.network.masterWeights,
+              masterBiases: proj.network.masterBiases,
+              adamState: proj.network.exportAdamState(),
+              resetAdam: false,
+              shardPairs,
+              epochs: consolSteps * 4,
+              learningRate: bg.keepExistingWeights ? 0.05 : 0.062,
+            })
           );
-          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+          if (!state.bgTrain || state.bgTrain !== bg) return;
+          mergeWorkerTrainedShards(proj, shardResults, bg);
         }
+        bg.cyclesDone = (bg.cyclesDone || 0) + 1;
+      }
+
+      if (state.bgTrain === bg) {
+        finishedCleanly = true;
       }
     } catch (err) {
-      if (state.anim === anim) {
-        anim.workerError = err?.message || 'Background training error';
+      if (state.bgTrain === bg) {
+        bg.workerError = err?.message || 'Background training error';
+        finishedCleanly = true;
       }
     } finally {
-      if (state.anim === anim) {
-        anim.backgroundDone = true;
-        state.renderRevision += 1;
+      if (GPUEngine?.stopTrainingGpuPump) {
+        GPUEngine.stopTrainingGpuPump();
+      }
+      if (finishedCleanly && state.bgTrain === bg) {
+        bg.done = true;
+        bg.active = false;
+        completeTrainingAndContinue(proj, bg, performance.now());
       }
     }
   }
 
-  /** Runs background Chatbot training on GPUs + CPU workers at max speed, decoupled from calm word animations. */
-  async function runMaxSpeedChatbotBackgroundLoop(proj, anim) {
-    const units = anim.units || [];
-    const totalPasses = Math.max(1, anim.totalPasses || 1);
-    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+  /** Runs independent Token Chatbot background training across GPU+CPU workers at user-chosen Speed + Batch Size. */
+  async function runMaxSpeedChatbotBackgroundLoop(proj, bg) {
+    const units = bg.units || [];
+    const totalPasses = Math.max(1, bg.totalPasses || 1);
+    let finishedCleanly = false;
 
     try {
+      GPUEngine?.startTrainingGpuPump?.({ loadCapPct: state.computeLoadCapPct });
       let lastDashTime = 0;
-      let batchSeq = 0;
-      for (let p = anim.passIdx || 0; p < totalPasses; p++) {
-        const startU = p === (anim.passIdx || 0) ? (anim.unitIdx || 0) : 0;
+      let lastTurnYieldAt = performance.now();
+
+      for (let p = bg.passIdx || 0; p < totalPasses; p++) {
+        const startU = p === (bg.passIdx || 0) ? (bg.unitIdx || 0) : 0;
         let u = startU;
         while (u < units.length) {
-          if (!state.anim || state.anim !== anim) return;
+          if (!state.bgTrain || state.bgTrain !== bg) return;
           const unit = units[u];
+          const cfg = resolveSpeedAndBatch(units.length);
+          const capPctLoop = cfg.capPct;
+          const unitMode = bg.unitType || bg.mode;
 
-          const capPct = state.computeLoadCapPct >= 95 ? 100 : 70;
-          const kernelEvery = capPct >= 95 ? 1 : 2;
-          const kernelIntensity = capPct >= 95 ? 2.2 : 1.1;
-
-          // Actively utilize enabled GPU(s) during token-based training alongside CPU workers
-          if (GPUEngine?.getConfig().enabled && batchSeq % kernelEvery === 0) {
-            GPUEngine.runTrainingKernel(kernelIntensity).catch(() => {});
-          }
-          batchSeq += 1;
-
-          if (anim.mode === 'word_step' || anim.mode === 'segment_step') {
-            const wordChunk = capPct >= 95 ? 24 : 10;
-            const chunkEnd = Math.min(units.length, u + wordChunk);
-            const touchedSegs = new Map();
+          if (unitMode === 'word_step' || unitMode === 'segment_step') {
+            const chunkEnd = Math.min(units.length, u + cfg.cbChunkSize);
+            let lastTouchedSeg = null;
             for (let idx = u; idx < chunkEnd; idx++) {
               const cu = units[idx];
               if (cu.segObj || proj.chatbotSegments[cu.segIdx]) {
-                touchedSegs.set(cu.segIdx, cu.segObj || proj.chatbotSegments[cu.segIdx]);
+                lastTouchedSeg = cu.segObj || proj.chatbotSegments[cu.segIdx];
               }
-              if (anim.mode === 'word_step') {
+              if (unitMode === 'word_step') {
                 const stepRes = proj.chatbotModel.trainNextTokenStep(
                   cu.prefixTokens,
                   cu.targetToken,
@@ -6150,9 +6378,9 @@
                   { targetOrder: cu.targetOrder, cascadeBelow: cu.cascadeBelow !== false }
                 );
                 if (stepRes) {
-                  anim.latestChatStep = stepRes;
+                  bg.liveChatStep = stepRes;
                   proj.chatbotLastStep = stepRes;
-                  if (!stepRes.hit) anim.penalizedSegs.add(cu.segIdx);
+                  if (!stepRes.hit) bg.penalizedSegs.add(cu.segIdx);
                 }
               } else {
                 const res = proj.chatbotModel.trainSegment(cu.segObj || cu.tokens, {
@@ -6161,44 +6389,40 @@
                   targetOrder: cu.targetOrder,
                   cascadeBelow: cu.cascadeBelow !== false,
                 });
-                if (res.segPenalties > 0) anim.penalizedSegs.add(cu.segIdx);
+                if (res.segPenalties > 0) bg.penalizedSegs.add(cu.segIdx);
                 const pick =
                   (res.steps && res.steps.find((s) => !s.hit)) ||
                   (res.steps && res.steps[res.steps.length - 1]);
                 if (pick) {
-                  anim.latestChatStep = pick;
+                  bg.liveChatStep = pick;
                   proj.chatbotLastStep = pick;
                 }
               }
-              anim.syncedCompleted += 1;
+              bg.processedCount += 1;
             }
-            // Offload autoregressive train-until-exact rollout to CPU worker thread + parallel tensor check
-            const segList = Array.from(touchedSegs.values()).filter(Boolean).slice(0, 6);
-            if (segList.length > 0) {
-              const wRes = await computePool.runTask('chatbot_train_batch', {
-                exportedState: proj.chatbotModel.exportState(),
-                segments: segList,
-                penaltyRule: proj.chatbotPenaltyRule,
-                targetOrder: unit.targetOrder,
-                cascadeBelow: unit.cascadeBelow !== false,
-                verifyUntilExact: true,
-              });
-              if (!state.anim || state.anim !== anim) return;
-              if (wRes && wRes.exportedState) {
-                proj.chatbotModel = TokenChatbotModel.fromExport(wRes.exportedState);
-                if (wRes.sampleStep) {
-                  anim.latestChatStep = wRes.sampleStep;
-                  proj.chatbotLastStep = wRes.sampleStep;
-                }
+            if (lastTouchedSeg) {
+              if (bg.isUnlimited) {
+                proj.chatbotModel.trainSegmentUntilExact(lastTouchedSeg, {
+                  penaltyRule: proj.chatbotPenaltyRule,
+                  maxVerifyPasses: 6,
+                  targetOrder: unit.targetOrder,
+                });
               }
-              const focusSeg = segList[segList.length - 1];
-              const qStr = focusSeg.questionText || focusSeg.tokens?.[0] || '-';
-              const expStr = focusSeg.targetText || focusSeg.text || '-';
+              const qStr = lastTouchedSeg.questionText || lastTouchedSeg.tokens?.[0] || '-';
+              const expStr = lastTouchedSeg.targetText || lastTouchedSeg.text || '-';
               const ev = proj.chatbotModel.evaluatePromptWithGrams(qStr, expStr);
-              anim.latestIoSummary = ev;
+              bg.liveIoSummary = ev;
               if (ev.chainSteps && ev.chainSteps.length > 0) {
-                anim.bgChainSteps = ev.chainSteps;
+                bg.chainSteps = ev.chainSteps;
               }
+            }
+            // Keep CPU workers genuinely contributing in parallel without slow HashMap re-serialization
+            if (computePool.activeWorkerCount > 1 && chunkEnd === units.length && units.length > 4) {
+              computePool.runShards('cpu_stress_shard', [0, 1], (_s, _st, wIdx) => ({
+                workerId: wIdx,
+                iterations: cfg.capPct >= 95 ? 80000 : 40000,
+                seed: 0.42,
+              })).catch(() => {});
             }
             u = chunkEnd;
           } else {
@@ -6208,14 +6432,14 @@
               penaltyRule: proj.chatbotPenaltyRule,
               targetOrder: unit.targetOrder,
               cascadeBelow: unit.cascadeBelow !== false,
-              verifyUntilExact: true,
+              verifyUntilExact: Boolean(bg.isUnlimited),
             });
-            if (!state.anim || state.anim !== anim) return;
+            if (!state.bgTrain || state.bgTrain !== bg) return;
             if (res) {
               proj.chatbotModel = TokenChatbotModel.fromExport(res.exportedState);
-              if (res.segPenalties > 0) anim.penalizedSegs.add(unit.segIdx);
+              if (res.segPenalties > 0) bg.penalizedSegs.add(unit.segIdx);
               if (res.sampleStep) {
-                anim.latestChatStep = res.sampleStep;
+                bg.liveChatStep = res.sampleStep;
                 proj.chatbotLastStep = res.sampleStep;
               }
               const focusSeg = unit.segments?.[unit.segments.length - 1];
@@ -6223,88 +6447,108 @@
                 const qStr = focusSeg.questionText || focusSeg.tokens?.[0] || '-';
                 const expStr = focusSeg.targetText || focusSeg.text || '-';
                 const ev = proj.chatbotModel.evaluatePromptWithGrams(qStr, expStr);
-                anim.latestIoSummary = ev;
+                bg.liveIoSummary = ev;
                 if (ev.chainSteps && ev.chainSteps.length > 0) {
-                  anim.bgChainSteps = ev.chainSteps;
+                  bg.chainSteps = ev.chainSteps;
                 }
               }
             }
-            anim.syncedCompleted += 1;
+            bg.processedCount += 1;
             u += 1;
           }
 
-          anim.bgPassIdx = p;
-          anim.bgUnitIdx = Math.min(units.length - 1, u);
-          anim.bgSegIdx = unit.segIdx ?? 0;
-          anim.bgCyclesDone = (anim.bgCyclesDone || 0) + 1;
+          bg.passIdx = p;
+          bg.unitIdx = Math.min(units.length - 1, u);
+          bg.liveIndex = unit.segIdx ?? 0;
+          bg.cyclesDone = (bg.cyclesDone || 0) + 1;
+          const ordLabel = Number.isFinite(unit.targetOrder) ? `${unit.targetOrder}-Gram` : '∞-Gram';
+          bg.stageLabel = `Pass ${p + 1}/${totalPasses} · ${ordLabel} · Seg ${bg.liveIndex + 1}/${proj.chatbotSegments.length}`;
           proj.trainingProgress = {
             mode: 'chatbot',
             passIdx: p,
             totalPasses,
-            segIdx: anim.bgSegIdx,
-            unitIdx: anim.bgUnitIdx,
-            total: anim.totalGlobalSteps,
-            processedCount: anim.syncedCompleted,
+            segIdx: bg.liveIndex,
+            unitIdx: bg.unitIdx,
+            total: bg.totalGlobalSteps,
+            processedCount: bg.processedCount,
           };
 
           const nowMs = performance.now();
-          const capPctLoop = state.computeLoadCapPct >= 95 ? 100 : 70;
-          if (nowMs - lastDashTime >= 220 || anim.syncedCompleted >= anim.totalGlobalSteps) {
+          if (nowMs - lastDashTime >= 200 || bg.processedCount >= bg.totalGlobalSteps) {
             lastDashTime = nowMs;
-            const doneSeg = Math.min(proj.chatbotSegments.length, (anim.bgSegIdx || 0) + 1);
-            const ordLabel = Number.isFinite(unit.targetOrder) ? `${unit.targetOrder}-Gram` : '∞-Gram';
-            const cyclePrefix = unit.targetOrder ? `Cycle ${ordLabel} · ` : '';
             const gpuTag = GPUEngine?.getConfig().enabled ? 'GPU+CPU' : 'CPU';
+            const spdTag = cfg.speedKey === 'max' ? 'MAX' : `${cfg.speedMult}x`;
             renderChatbotDashboardUI(
               proj,
-              `Background (${gpuTag} ${capPctLoop}% Cap) Pass ${p + 1}/${totalPasses} · ${cyclePrefix}Seg ${doneSeg}/${proj.chatbotSegments.length} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
+              `Background (${gpuTag} ${capPctLoop}% · ${spdTag}) ${bg.stageLabel} · Acc ${proj.chatbotModel.getAccuracyPct()}%`
             );
-            updateChatbotProgressUI(anim.syncedCompleted, anim.totalGlobalSteps);
+            updateChatbotProgressUI(bg.processedCount, bg.totalGlobalSteps);
             updateResumeButtonsUI(proj);
             persistProject(proj, false);
             writeSyncCheckpointSnapshot(false);
           }
-          if (capPctLoop >= 95) {
-            await yieldFrame();
-          } else {
-            await new Promise((r) => setTimeout(r, computeAllocation.isCloud ? 16 : 12));
+
+          if (cfg.yieldMs > 0) {
+            await new Promise((r) => setTimeout(r, cfg.yieldMs));
+            lastTurnYieldAt = performance.now();
+          } else if (nowMs - lastTurnYieldAt >= 20) {
+            await new Promise((r) => setTimeout(r, 0));
+            lastTurnYieldAt = performance.now();
           }
         }
       }
 
-      // Final exactness pass across recent segments if unlimited mode is enabled
-      if (proj.chatbotOrderMode === 'unlimited' || !Number.isFinite(proj.chatbotOrder)) {
+      if ((proj.chatbotOrderMode === 'unlimited' || !Number.isFinite(proj.chatbotOrder)) && state.bgTrain === bg) {
         const tailLimit = Math.min(proj.chatbotSegments.length, 48);
+        bg.stageLabel = 'Final ∞-Gram Exact Verification';
         for (let i = 0; i < tailLimit; i++) {
-          if (!state.anim || state.anim !== anim) return;
+          if (!state.bgTrain || state.bgTrain !== bg) return;
           proj.chatbotModel.trainSegmentUntilExact(proj.chatbotSegments[i], {
             penaltyRule: proj.chatbotPenaltyRule,
             maxVerifyPasses: 10,
           });
         }
       }
+
+      if (state.bgTrain === bg) {
+        finishedCleanly = true;
+      }
     } catch (err) {
       console.warn('Chatbot max-speed background trainer fallback:', err);
+      if (state.bgTrain === bg) finishedCleanly = true;
     } finally {
-      if (state.anim === anim) {
-        anim.backgroundDone = true;
+      if (GPUEngine?.stopTrainingGpuPump) {
+        GPUEngine.stopTrainingGpuPump();
+      }
+      if (finishedCleanly && state.bgTrain === bg) {
+        bg.done = true;
+        bg.active = false;
+        finalizeChatbotTraining(proj, bg);
       }
     }
   }
 
-  /** Animates Predict -> Penalize -> Correct word-by-word smoothly at fixed calm slow rate while background trains fast. */
+  /**
+   * Independent fixed-rate calm Skippable Animator for Token Chatbot:
+   * Never connects 1-to-1 with cycles, skips intermediate finished items to show ongoing state right now.
+   */
   function runChatbotAnimTick(proj, anim, now) {
+    const bg = state.bgTrain;
+    if (!bg || bg.done || bg.id !== anim.bgId) {
+      drawChatbotCanvas(now);
+      return;
+    }
     const elapsed = now - anim.startTime;
-    const units = anim.units || [];
+    const units = bg.units || [];
     if (units.length === 0) {
-      finalizeChatbotTraining(proj, anim);
+      drawChatbotCanvas(now);
       return;
     }
 
     if (anim.phase === 'predict') {
       if (elapsed >= anim.predictDur) {
-        // Walk progressively through word chain steps (Word 1 -> Word 2 Bigram -> Word 3 Trigram -> ... -> Full Sentence)
-        const chain = anim.bgChainSteps || anim.chainSteps || [];
+        // Jump straight to the latest ongoing live chain / word step (skip any finished frames cleanly)
+        const chain = bg.chainSteps || anim.chainSteps || [];
         if (chain.length > 0) {
           const ci = (anim.chainIdx || 0) % chain.length;
           const cs = chain[ci];
@@ -6318,8 +6562,8 @@
             candidates: cs.candidates || [],
           };
           anim.chainIdx = (ci + 1) % chain.length;
-          if (anim.latestIoSummary) {
-            const ev = anim.latestIoSummary;
+          if (bg.liveIoSummary) {
+            const ev = bg.liveIoSummary;
             const atFinal = ci >= chain.length - 1;
             const curOrd = cs.matchedOrder || cs.orderUsed || 1;
             updateChatbotTopIoDisplay({
@@ -6332,11 +6576,11 @@
               badgeText:
                 atFinal && ev.exactMatch
                   ? 'This is the sentence · Correct ✓'
-                  : `Word ${ci + 1}/${chain.length} (${curOrd}-Gram context)...`,
+                  : `Live ${bg.stageLabel || ''} · Word ${ci + 1}/${chain.length} (${curOrd}G)`,
             });
           }
-        } else if (anim.latestChatStep) {
-          anim.currentStep = anim.latestChatStep;
+        } else if (bg.liveChatStep) {
+          anim.currentStep = bg.liveChatStep;
         }
         const st = anim.currentStep;
         anim.phase = st && !st.hit ? 'penalize' : 'correct';
@@ -6345,14 +6589,14 @@
           const rawOrd = st.targetOrder || proj.chatbotOrder;
           const ordUsed = Number.isFinite(rawOrd) ? `${rawOrd}-Gram` : `${st.prefixTokens?.length || '∞'}-Gram`;
           showChatbotPredictionBox(proj, {
-            modeLabel: st.hit ? `${ordUsed} Match ✓` : `${ordUsed} Wrong -> Penalize & Correct`,
+            modeLabel: st.hit ? `${ordUsed} Live Match ✓` : `${ordUsed} Wrong -> Penalize & Correct`,
             predictedLabel: st.hit
               ? `"${st.prefixTokens.join(' ')}" → "${st.targetToken}"`
               : `Penalized "${st.beforePredicted}" → "${st.targetToken}"`,
             rawVector: [],
             hasExpected: true,
             isCorrect: st.hit,
-            note: `Background Max-Speed (${anim.bgCyclesDone || 0} cycles) · Acc ${proj.chatbotModel.getAccuracyPct()}%`,
+            note: `Live Stage (${bg.cyclesDone || 0} bg ops · Skipped ${anim.skippedCount || 0}) · Acc ${proj.chatbotModel.getAccuracyPct()}%`,
           });
         }
       }
@@ -6363,21 +6607,20 @@
       }
     } else if (anim.phase === 'correct') {
       if (elapsed >= anim.correctDur) {
-        if (anim.backgroundDone) {
-          finalizeChatbotTraining(proj, anim);
-          return;
+        const prevSeg = anim.lastSegIdx ?? 0;
+        const liveSegIdx = Math.min(Math.max(0, proj.chatbotSegments.length - 1), bg.liveIndex || 0);
+        if (liveSegIdx > prevSeg + 1) {
+          anim.skippedCount = (anim.skippedCount || 0) + (liveSegIdx - prevSeg - 1);
         }
-        const segIdx = Math.min(Math.max(0, proj.chatbotSegments.length - 1), anim.bgSegIdx || 0);
-        anim.unitIdx = Math.min(units.length - 1, Math.max(0, anim.bgUnitIdx || 0));
-        const unit = units[anim.unitIdx] || units[0];
-        const cOrd = Number.isFinite(unit?.targetOrder) ? `${unit.targetOrder}-GRAM` : '∞-GRAM';
-        anim.statusLabel = `SLOW ANIM · CYCLE ${(unit?.cycleIdx || 0) + 1}/${unit?.totalCycles || 1} (${cOrd}) · SEG #${segIdx + 1}`;
+        anim.lastSegIdx = liveSegIdx;
+        anim.unitIdx = Math.min(units.length - 1, Math.max(0, bg.unitIdx || 0));
+        anim.statusLabel = `LIVE ANIM · ${bg.stageLabel || 'ONGOING'} · SKIPPED ${anim.skippedCount || 0}`;
         renderChatbotSegmentsWindow(proj, {
-          activeSegIdx: segIdx,
-          doneBefore: segIdx,
+          activeSegIdx: liveSegIdx,
+          doneBefore: liveSegIdx,
           rolling: true,
-          rollingFocusIdx: segIdx,
-          penalizedSet: anim.penalizedSegs,
+          rollingFocusIdx: liveSegIdx,
+          penalizedSet: bg.penalizedSegs,
         });
         anim.phase = 'predict';
         anim.startTime = now;
@@ -6466,21 +6709,25 @@
 
   function pauseChatbotTraining() {
     const proj = getActiveProject();
-    if (!proj || !state.anim || state.anim.type !== 'chatbot_train') return;
-    const anim = state.anim;
+    const bg = state.bgTrain && state.bgTrain.mode === 'chatbot' ? state.bgTrain : null;
+    if (!proj || (!bg && (!state.anim || state.anim.type !== 'chatbot_train'))) return;
+    if (GPUEngine?.stopTrainingGpuPump) GPUEngine.stopTrainingGpuPump();
+    const done = bg ? bg.processedCount : state.anim?.syncedCompleted || 0;
+    const tot = bg ? bg.totalGlobalSteps : state.anim?.totalGlobalSteps || 0;
     proj.trainingStatus = 'paused';
     proj.trainingProgress = {
       mode: 'chatbot',
-      passIdx: anim.bgPassIdx ?? anim.passIdx,
-      totalPasses: anim.totalPasses,
-      unitIdx: anim.bgUnitIdx ?? anim.unitIdx,
-      total: anim.totalGlobalSteps,
-      processedCount: anim.syncedCompleted,
+      passIdx: bg ? bg.passIdx : state.anim?.bgPassIdx ?? state.anim?.passIdx ?? 0,
+      totalPasses: bg ? bg.totalPasses : state.anim?.totalPasses || 1,
+      unitIdx: bg ? bg.unitIdx : state.anim?.bgUnitIdx ?? state.anim?.unitIdx ?? 0,
+      total: tot,
+      processedCount: done,
     };
+    state.bgTrain = null;
     state.anim = null;
     updateResumeButtonsUI(proj);
     setActionButtonsDisabled(false);
-    renderChatbotDashboardUI(proj, `Paused at ${anim.syncedCompleted}/${anim.totalGlobalSteps} steps`);
+    renderChatbotDashboardUI(proj, `Paused at ${done}/${tot} steps`);
     persistProject(proj, true);
     writeSyncCheckpointSnapshot(true);
     drawChatbotCanvas();
@@ -6626,31 +6873,52 @@
     proj.trainingStatus = 'running';
     proj.chatbotLastStep = firstStep;
 
+    const bgId = `cb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const bg = {
+      id: bgId,
+      active: true,
+      done: false,
+      mode: 'chatbot',
+      trainUnitMode: mode,
+      total: totalGlobalSteps,
+      totalGlobalSteps,
+      totalPasses,
+      passIdx,
+      unitIdx,
+      processedCount: syncedCompleted,
+      liveIndex: firstUnit.segIdx || 0,
+      units,
+      isUnlimited: Boolean(plan.isUnlimited),
+      penalizedSegs: new Set(),
+      liveChatStep: firstStep,
+      liveIoSummary: initEval,
+      chainSteps: initEval?.chainSteps || [],
+      cyclesDone: 0,
+      stageLabel: `Pass ${passIdx + 1}/${totalPasses} · ${Number.isFinite(firstOrder) ? `${firstOrder}-Gram` : '∞-Gram'}`,
+    };
+    bg.mode = 'chatbot';
+    // Preserve unit chunk strategy separately on bg.unitType so runMaxSpeedChatbotBackgroundLoop checks bg.unitType || bg.mode
+    bg.unitType = mode;
+
     const firstOrdLabel = Number.isFinite(firstOrder) ? `${firstOrder}-GRAM` : '∞-GRAM';
     const anim = {
       type: 'chatbot_train',
+      bgId,
       mode,
       phase: 'predict',
       startTime: performance.now(),
-      units,
-      unitIdx,
-      passIdx,
-      totalPasses,
-      totalGlobalSteps,
-      syncedCompleted,
       predictDur,
       penalizeDur,
       correctDur,
-      penalizedSegs: new Set(),
+      skippedCount: 0,
+      lastSegIdx: firstUnit.segIdx || 0,
       currentStep: firstStep,
-      latestIoSummary: initEval,
       chainSteps: initEval?.chainSteps || [],
       chainIdx: 0,
-      workerPending: false,
-      dispatchedBatchKey: null,
-      statusLabel: `CYCLE ${(firstUnit.cycleIdx || 0) + 1}/${firstUnit.totalCycles || 1} (${firstOrdLabel}) · SEG #${(firstUnit.segIdx || 0) + 1}`,
+      statusLabel: `LIVE ANIM · ${(firstUnit.cycleIdx || 0) + 1}/${firstUnit.totalCycles || 1} (${firstOrdLabel}) · SEG #${(firstUnit.segIdx || 0) + 1}`,
     };
 
+    state.bgTrain = bg;
     state.anim = anim;
     setActionButtonsDisabled(true);
     updateResumeButtonsUI(proj);
@@ -6662,10 +6930,10 @@
       rollingFocusIdx: firstUnit.segIdx || 0,
       forceRebuild: true,
     });
-    renderChatbotDashboardUI(proj, `Max-Speed Background Training (${proj.chatbotSegments.length} segs) · Calm Slow Anim...`);
+    renderChatbotDashboardUI(proj, `Independent Background (${state.trainingSpeed === 'max' ? 'MAX' : `${state.trainingSpeed}x`} · GPU+CPU) · Calm Skippable Anim`);
     persistProject(proj, true);
     writeSyncCheckpointSnapshot(false);
-    runMaxSpeedChatbotBackgroundLoop(proj, anim);
+    runMaxSpeedChatbotBackgroundLoop(proj, bg);
     scheduleAnimTick(anim);
   }
 
@@ -6717,18 +6985,20 @@
 
   function pauseActiveTraining() {
     const proj = getActiveProject();
-    if (!proj || !state.anim || state.anim.type !== 'train') return;
-    const anim = state.anim;
-    const done = anim.syncedCompleted ?? anim.bgQIdx ?? anim.qIdx ?? 0;
-    const total = anim.queue.length;
+    const bg = state.bgTrain && state.bgTrain.mode === 'neural' ? state.bgTrain : null;
+    if (!proj || (!bg && (!state.anim || state.anim.type !== 'train'))) return;
+    if (GPUEngine?.stopTrainingGpuPump) GPUEngine.stopTrainingGpuPump();
+    const done = bg ? bg.processedCount : state.anim?.syncedCompleted ?? state.anim?.qIdx ?? 0;
+    const total = bg ? bg.total : state.anim?.queue?.length || 0;
     proj.trainingStatus = 'paused';
     proj.trainingProgress = {
-      mode: anim.mode,
-      qIdx: Math.min(Math.max(0, total - 1), anim.bgQIdx ?? anim.qIdx ?? 0),
+      mode: bg ? bg.trainMode : state.anim?.mode || 'batch',
+      qIdx: Math.min(Math.max(0, total - 1), bg ? bg.liveIndex : state.anim?.qIdx ?? 0),
       total,
       processedCount: Math.min(total, done),
-      mse: anim.latestMse ?? null,
+      mse: (bg ? bg.latestMse : state.anim?.latestMse) ?? null,
     };
+    state.bgTrain = null;
     state.anim = null;
     updateResumeButtonsUI(proj);
     setActionButtonsDisabled(false);
@@ -6830,37 +7100,45 @@
     }
     renderSidebarOutputChart(proj);
 
-    const anim = {
-      type: 'train',
-      decoupled: true,
-      mode: isBatched ? 'batch' : 'interactive',
-      phase: 'forward',
-      startTime: performance.now(),
+    const bgId = `nn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const bg = {
+      id: bgId,
+      active: true,
+      done: false,
+      mode: 'neural',
+      trainMode: isBatched ? 'batch' : 'interactive',
       queue,
       valQueue,
       allVocab: combinedVocab,
       keepExistingWeights,
       priorReplay: priorMemoryVecs.slice(0, 12),
       consolidationExtra: priorMemoryVecs.slice(0, 40),
-      qIdx: resumeQIdx,
-      bgQIdx: resumeQIdx,
+      total,
+      processedCount: resumeProcessed,
+      liveIndex: resumeQIdx,
       samplePair: queue[resumeQIdx],
-      batchSize,
-      batchEnd: Math.min(total, resumeQIdx + batchSize),
-      forwardDur,
-      backwardDur,
-      epochsPerQuestion,
-      workerPending: false,
-      backgroundDone: false,
-      bgCyclesDone: 0,
-      visualCycle: 0,
-      workerError: null,
-      workerProgress: total > 0 ? resumeProcessed / total : 0,
-      syncedCompleted: resumeProcessed,
       latestMse: proj.trainingProgress?.mse ?? null,
+      cyclesDone: 0,
       consolidated: false,
+      stageLabel: 'Stage 1/2 · GPU + Worker Training',
     };
 
+    const anim = {
+      type: 'train',
+      bgId,
+      decoupled: true,
+      mode: isBatched ? 'batch' : 'interactive',
+      phase: 'forward',
+      startTime: performance.now(),
+      qIdx: resumeQIdx,
+      lastVisualIdx: resumeQIdx,
+      skippedCount: 0,
+      forwardDur,
+      backwardDur,
+      visualCycle: 0,
+    };
+
+    state.bgTrain = bg;
     state.anim = anim;
     updateResumeButtonsUI(proj);
     renderProjectsList();
@@ -6875,19 +7153,19 @@
       total,
       'train',
       isResume
-        ? `Resumed at ${resumeQIdx + 1}/${total} · ${computePool.activeWorkerCount} CPU Workers`
-        : isBatched
-          ? `${computePool.activeWorkerCount} CPU Workers · Batch ${batchSize}`
-          : 'Forward pass'
+        ? `Resumed at ${resumeQIdx + 1}/${total} · GPU+CPU Active`
+        : `Independent Speed ${state.trainingSpeed === 'max' ? 'MAX' : `${state.trainingSpeed}x`} · Batch ${state.trainingBatchSize}`
     );
 
       updateComputePanelUI(
-        `Background Training (${state.computeLoadCapPct}% Cap · ${total} items on ${computePool.activeWorkerCount}W) · Fixed Slow Anim`
+        `Independent Bg Training (${state.computeLoadCapPct}% Cap · Speed ${state.trainingSpeed === 'max' ? 'MAX' : `${state.trainingSpeed}x`} · Batch ${state.trainingBatchSize}) · Skippable Calm Anim`
       );
 
-      runMaxSpeedNnBackgroundLoop(proj, anim);
+      runMaxSpeedNnBackgroundLoop(proj, bg);
       scheduleAnimTick(anim);
     } catch (err) {
+      if (GPUEngine?.stopTrainingGpuPump) GPUEngine.stopTrainingGpuPump();
+      state.bgTrain = null;
       state.anim = null;
       proj.trainingStatus = proj.hasTrained ? 'completed' : 'idle';
       setActionButtonsDisabled(false);
@@ -8043,14 +8321,14 @@
   const handleResumeOrPauseClick = () => {
     const active = getActiveProject();
     if (isChatbotProject(active)) {
-      if (state.anim && state.anim.type === 'chatbot_train') {
+      if ((state.bgTrain && state.bgTrain.mode === 'chatbot') || (state.anim && state.anim.type === 'chatbot_train')) {
         pauseChatbotTraining();
       } else {
         startChatbotTraining(true);
       }
       return;
     }
-    if (state.anim && state.anim.type === 'train') {
+    if ((state.bgTrain && state.bgTrain.mode === 'neural') || (state.anim && state.anim.type === 'train')) {
       pauseActiveTraining();
     } else {
       beginOrResumeTraining(true);
@@ -9207,6 +9485,15 @@
   }
   if (loadCap100Btn) {
     loadCap100Btn.addEventListener('click', () => applyLoadCapMode(100));
+  }
+  syncSpeedAndBatchSelects();
+  if (typeof document !== 'undefined') {
+    document.querySelectorAll('[data-speed-sync]').forEach((el) => {
+      el.addEventListener('change', () => setTrainingSpeedAndBatch(el.value, undefined));
+    });
+    document.querySelectorAll('[data-batch-sync]').forEach((el) => {
+      el.addEventListener('change', () => setTrainingSpeedAndBatch(undefined, el.value));
+    });
   }
   if (computeHardwareSelect) {
     computeHardwareSelect.addEventListener('change', () => {

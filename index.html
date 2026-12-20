@@ -460,6 +460,29 @@
                   </select>
                 </div>
 
+                <div class="option-row">
+                  <label class="option-label" for="compute-train-speed-select">Training Speed</label>
+                  <select id="compute-train-speed-select" class="select-input compact-select" data-speed-sync>
+                    <option value="max" selected>Max Speed (Uncapped)</option>
+                    <option value="4">4x Turbo</option>
+                    <option value="2">2x Fast</option>
+                    <option value="1">1x Normal</option>
+                  </select>
+                </div>
+                <div class="option-row">
+                  <label class="option-label" for="compute-batch-size-select">Batch Size</label>
+                  <select id="compute-batch-size-select" class="select-input compact-select" data-batch-sync>
+                    <option value="auto" selected>Auto (HW Scaled)</option>
+                    <option value="16">16</option>
+                    <option value="32">32</option>
+                    <option value="64">64</option>
+                    <option value="128">128</option>
+                    <option value="256">256</option>
+                    <option value="512">512</option>
+                    <option value="1024">1024</option>
+                  </select>
+                </div>
+
                 <div class="loadtest-targets-row" aria-label="Subsystems to stress test">
                   <label class="loadtest-chk"><input id="loadtest-gpu-chk" type="checkbox" checked /><span>GPUs</span></label>
                   <label class="loadtest-chk"><input id="loadtest-gfx-chk" type="checkbox" checked /><span>Graphic</span></label>
@@ -775,6 +798,30 @@
                   />
                 </div>
 
+                <div class="option-row nn-only">
+                  <label class="option-label" for="nn-train-speed-select">Training Speed</label>
+                  <select id="nn-train-speed-select" class="select-input compact-select" data-speed-sync>
+                    <option value="max" selected>Max Speed (Uncapped)</option>
+                    <option value="4">4x Turbo</option>
+                    <option value="2">2x Fast</option>
+                    <option value="1">1x Normal</option>
+                  </select>
+                </div>
+
+                <div class="option-row nn-only">
+                  <label class="option-label" for="nn-batch-size-select">Batch Size</label>
+                  <select id="nn-batch-size-select" class="select-input compact-select" data-batch-sync>
+                    <option value="auto" selected>Auto (HW Scaled)</option>
+                    <option value="16">16</option>
+                    <option value="32">32</option>
+                    <option value="64">64</option>
+                    <option value="128">128</option>
+                    <option value="256">256</option>
+                    <option value="512">512</option>
+                    <option value="1024">1024</option>
+                  </select>
+                </div>
+
                 <div class="sidebar-actions nn-only">
                   <button id="start-btn" type="button" class="primary-btn">Start</button>
                   <button id="resume-btn" type="button" class="resume-btn" hidden>Resume</button>
@@ -989,6 +1036,30 @@
                     <option value="1">1 Pass</option>
                     <option value="2" selected>2 Passes (Better Accuracy)</option>
                     <option value="3">3 Passes</option>
+                  </select>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-train-speed-select">Training Speed</label>
+                  <select id="cb-train-speed-select" class="select-input compact-select" data-speed-sync>
+                    <option value="max" selected>Max Speed (Uncapped)</option>
+                    <option value="4">4x Turbo</option>
+                    <option value="2">2x Fast</option>
+                    <option value="1">1x Normal</option>
+                  </select>
+                </div>
+
+                <div class="option-row">
+                  <label class="option-label" for="cb-batch-size-select">Batch Size</label>
+                  <select id="cb-batch-size-select" class="select-input compact-select" data-batch-sync>
+                    <option value="auto" selected>Auto (HW Scaled)</option>
+                    <option value="16">16</option>
+                    <option value="32">32</option>
+                    <option value="64">64</option>
+                    <option value="128">128</option>
+                    <option value="256">256</option>
+                    <option value="512">512</option>
+                    <option value="1024">1024</option>
                   </select>
                 </div>
               </div>

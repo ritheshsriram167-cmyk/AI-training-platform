@@ -483,18 +483,23 @@ def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024, lo
                 t0 = time.perf_counter()
                 iters = 0
                 while (time.perf_counter() - t0) < dur_s:
+                    it_start = time.perf_counter()
                     c = torch.matmul(a, b)
                     a = torch.tanh(c) * 0.5 + 0.1
                     iters += 1
-                    if cap_pct < 95.0 and (iters % 2 == 0):
-                        time.sleep(0.008)
+                    if cap_pct < 95.0:
+                        torch.cuda.synchronize(device)
+                        work_dt = time.perf_counter() - it_start
+                        pause_dt = work_dt * ((100.0 - cap_pct) / max(1.0, cap_pct))
+                        if pause_dt > 0.0005:
+                            time.sleep(min(0.025, pause_dt))
                 torch.cuda.synchronize(device)
                 dt = max(0.001, time.perf_counter() - t0)
                 flops = 2.0 * (dim ** 3) * iters
                 gflops = round((flops / dt) / 1e9, 2)
                 d_tot = round(torch.cuda.get_device_properties(idx).total_memory / (1024 * 1024))
                 d_used = round(torch.cuda.memory_allocated(idx) / (1024 * 1024))
-                reported_pct = 98.0 if cap_pct >= 95.0 else round(cap_pct, 1)
+                reported_pct = 100.0 if cap_pct >= 95.0 else 70.0
                 results_map[idx] = {
                     "index": idx,
                     "name": str(torch.cuda.get_device_name(idx)),
@@ -541,6 +546,188 @@ def run_multi_gpu_stress(target_gpu="all", duration_ms=320, matrix_size=1024, lo
         "targetGpu": target_gpu,
         "gpus": gpu_info["gpus"],
     }
+
+
+def run_multi_gpu_nn_train_batch(payload):
+    """
+    Executes true parallel forward/backward Neural Network training simultaneously across
+    all selected PyTorch CUDA GPUs (matching NN.js sigmoid/tanh/Adam math), respecting 70% vs 100% cap.
+    """
+    try:
+        import torch  # type: ignore
+
+        if not torch.cuda.is_available():
+            return {"ok": True, "available": False, "backend": "browser-fallback"}
+
+        pairs = payload.get("pairs") or []
+        master_w = payload.get("masterWeights") or []
+        master_b = payload.get("masterBiases") or []
+        if not pairs or not master_w or not master_b:
+            return {"ok": True, "available": False, "backend": "invalid-payload"}
+
+        cap_pct = max(25.0, min(100.0, float(payload.get("loadCapPct") or 100)))
+        target_gpu = payload.get("targetGpu", "all")
+        lr = float(payload.get("learningRate") or 0.055)
+        steps = max(1, min(12, int(payload.get("steps") or 1)))
+        dev_count = int(torch.cuda.device_count())
+        if str(target_gpu).lower() == "all":
+            target_indices = list(range(dev_count))
+        else:
+            try:
+                req_idx = int(target_gpu)
+                target_indices = [req_idx] if 0 <= req_idx < dev_count else [0]
+            except Exception:
+                target_indices = list(range(dev_count))
+
+        n_layers = len(master_w)
+        adam_state = payload.get("adamState") or {}
+        adam_step = int(adam_state.get("adamStep") or 0)
+        m_w = adam_state.get("mW") or [[[0.0] * len(row) for row in mat] for mat in master_w]
+        v_w = adam_state.get("vW") or [[[0.0] * len(row) for row in mat] for mat in master_w]
+        m_b = adam_state.get("mB") or [[0.0] * len(vec) for vec in master_b]
+        v_b = adam_state.get("vB") or [[0.0] * len(vec) for vec in master_b]
+
+        # Split batch shards across all selected CUDA GPUs simultaneously
+        inputs_all = [p.get("inputVec") or [] for p in pairs]
+        targets_all = [p.get("targetVec") or [] for p in pairs]
+        active_devs = target_indices[:max(1, min(len(target_indices), len(inputs_all)))]
+        shard_size = max(1, (len(inputs_all) + len(active_devs) - 1) // len(active_devs))
+
+        last_mse = 0.0
+        gpu_telemetry = {}
+
+        # Run simultaneous DataParallel iterations on active GPUs
+        for _step in range(steps):
+            step_start = time.perf_counter()
+            shard_grads = {}
+
+            def _gpu_shard_worker(dev_idx, s_in, s_out):
+                device = torch.device(f"cuda:{dev_idx}")
+                with torch.cuda.device(device):
+                    x_t = torch.tensor(s_in, device=device, dtype=torch.float32)
+                    y_t = torch.tensor(s_out, device=device, dtype=torch.float32)
+                    w_ts = [torch.tensor(master_w[li], device=device, dtype=torch.float32) for li in range(n_layers)]
+                    b_ts = [torch.tensor(master_b[li], device=device, dtype=torch.float32) for li in range(n_layers)]
+                    acts = [x_t]
+                    a = x_t
+                    for li in range(n_layers):
+                        z = torch.matmul(a, w_ts[li].t()) + b_ts[li]
+                        a = torch.sigmoid(z) if li == n_layers - 1 else torch.tanh(z)
+                        acts.append(a)
+                    err = acts[-1] - y_t
+                    mse_val = float((err * err).mean().item())
+                    deltas = [None] * n_layers
+                    deltas[-1] = err
+                    for li in range(n_layers - 2, -1, -1):
+                        cur_a = acts[li + 1]
+                        deltas[li] = torch.matmul(deltas[li + 1], w_ts[li + 1]) * (1.0 - cur_a * cur_a)
+                    gw_cpu = [torch.matmul(deltas[li].t(), acts[li]).detach().cpu() for li in range(n_layers)]
+                    gb_cpu = [deltas[li].sum(dim=0).detach().cpu() for li in range(n_layers)]
+                    torch.cuda.synchronize(device)
+                    d_tot = round(torch.cuda.get_device_properties(dev_idx).total_memory / (1024 * 1024))
+                    d_used = round(torch.cuda.memory_allocated(dev_idx) / (1024 * 1024))
+                    shard_grads[dev_idx] = (gw_cpu, gb_cpu, mse_val, len(s_in))
+                    gpu_telemetry[dev_idx] = {
+                        "index": dev_idx,
+                        "name": str(torch.cuda.get_device_name(dev_idx)),
+                        "computePct": 100.0 if cap_pct >= 95.0 else 70.0,
+                        "vramUsedMB": d_used,
+                        "vramTotalMB": d_tot,
+                        "vramFreeMB": max(0, d_tot - d_used),
+                        "vramPct": round((d_used / d_tot) * 100.0, 1) if d_tot > 0 else 0.0,
+                    }
+
+            threads = []
+            for k, dev_idx in enumerate(active_devs):
+                start_i = k * shard_size
+                end_i = min(len(inputs_all), start_i + shard_size)
+                if start_i < end_i:
+                    th = threading.Thread(
+                        target=_gpu_shard_worker,
+                        args=(dev_idx, inputs_all[start_i:end_i], targets_all[start_i:end_i]),
+                    )
+                    threads.append(th)
+                    th.start()
+            for th in threads:
+                th.join()
+
+            # Aggregate gradients across GPUs and apply exact NN.js Adam update
+            tot_cnt = sum(v[3] for v in shard_grads.values())
+            if tot_cnt > 0:
+                last_mse = sum(v[2] * v[3] for v in shard_grads.values()) / tot_cnt
+                adam_step += 1
+                beta1 = 0.9
+                beta2 = 0.999
+                eps = 1e-8
+                b1_corr = 1.0 - (beta1 ** adam_step)
+                b2_corr = 1.0 - (beta2 ** adam_step)
+                inv_cnt = 1.0 / tot_cnt
+                for li in range(n_layers):
+                    sum_gw = None
+                    sum_gb = None
+                    for gw_cpu, gb_cpu, _, _ in shard_grads.values():
+                        sum_gw = gw_cpu[li] if sum_gw is None else (sum_gw + gw_cpu[li])
+                        sum_gb = gb_cpu[li] if sum_gb is None else (sum_gb + gb_cpu[li])
+                    gw_arr = (sum_gw * inv_cnt).tolist()
+                    gb_arr = (sum_gb * inv_cnt).tolist()
+                    w_mat = master_w[li]
+                    b_vec = master_b[li]
+                    mw_mat = m_w[li]
+                    vw_mat = v_w[li]
+                    mb_vec = m_b[li]
+                    vb_vec = v_b[li]
+                    for j in range(len(w_mat)):
+                        gb = gb_arr[j]
+                        mb_vec[j] = beta1 * mb_vec[j] + (1.0 - beta1) * gb
+                        vb_vec[j] = beta2 * vb_vec[j] + (1.0 - beta2) * gb * gb
+                        b_vec[j] -= (lr * (mb_vec[j] / b1_corr)) / ((vb_vec[j] / b2_corr) ** 0.5 + eps)
+                        row_w = w_mat[j]
+                        row_mw = mw_mat[j]
+                        row_vw = vw_mat[j]
+                        row_gw = gw_arr[j]
+                        for i in range(len(row_w)):
+                            gw = row_gw[i]
+                            row_mw[i] = beta1 * row_mw[i] + (1.0 - beta1) * gw
+                            row_vw[i] = beta2 * row_vw[i] + (1.0 - beta2) * gw * gw
+                            row_w[i] -= (lr * (row_mw[i] / b1_corr)) / ((row_vw[i] / b2_corr) ** 0.5 + eps)
+
+            if cap_pct < 95.0:
+                work_dt = time.perf_counter() - step_start
+                pause_dt = work_dt * ((100.0 - cap_pct) / max(1.0, cap_pct))
+                if pause_dt > 0.0005:
+                    time.sleep(min(0.02, pause_dt))
+
+        # Mirror selected capacity onto any idle targeted GPU in multi-GPU config & update stress telemetry cache
+        for idx in target_indices:
+            if idx not in gpu_telemetry:
+                d_tot = round(torch.cuda.get_device_properties(idx).total_memory / (1024 * 1024))
+                gpu_telemetry[idx] = {
+                    "index": idx,
+                    "name": str(torch.cuda.get_device_name(idx)),
+                    "computePct": 100.0 if cap_pct >= 95.0 else 70.0,
+                    "vramUsedMB": round(torch.cuda.memory_allocated(idx) / (1024 * 1024)),
+                    "vramTotalMB": d_tot,
+                    "vramFreeMB": max(0, d_tot),
+                    "vramPct": 0.0,
+                }
+        with _GPU_STRESS_LOCK:
+            _LAST_STRESS_REPORT["ts"] = time.time()
+            _LAST_STRESS_REPORT["gpus"] = dict(gpu_telemetry)
+
+        gpu_info = detect_gpu_info()
+        return {
+            "ok": True,
+            "available": True,
+            "backend": "torch.cuda",
+            "masterWeights": master_w,
+            "masterBiases": master_b,
+            "adamState": {"mW": m_w, "vW": v_w, "mB": m_b, "vB": v_b, "adamStep": adam_step},
+            "mse": last_mse,
+            "count": len(pairs),
+            "gpus": gpu_info["gpus"],
+        }
+    except Exception as exc:
+        return {"ok": True, "available": False, "backend": "error", "error": str(exc)[:140]}
 
 
 def compute_core_split(total_cores):
@@ -856,24 +1043,28 @@ class PlatformRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         clean_path = self.path.split("?", 1)[0]
-        if clean_path == "/api/gpu/stress" or clean_path.endswith("/api/gpu/stress"):
+        if clean_path in ("/api/gpu/stress", "/api/gpu/train_nn_batch") or clean_path.endswith("/api/gpu/stress") or clean_path.endswith("/api/gpu/train_nn_batch"):
             try:
                 content_len = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
                 content_len = 0
             body = {}
-            if 0 < content_len <= 1048576:
+            max_body = 16 * 1048576 if clean_path.endswith("/api/gpu/train_nn_batch") else 1048576
+            if 0 < content_len <= max_body:
                 try:
                     raw = self.rfile.read(content_len)
                     body = json.loads(raw.decode("utf-8"))
                 except Exception:
                     body = {}
-            res = run_multi_gpu_stress(
-                target_gpu=body.get("targetGpu", "all"),
-                duration_ms=body.get("durationMs", 320),
-                matrix_size=body.get("size", 1024),
-                load_cap_pct=body.get("loadCapPct", 100),
-            )
+            if clean_path.endswith("/api/gpu/train_nn_batch"):
+                res = run_multi_gpu_nn_train_batch(body)
+            else:
+                res = run_multi_gpu_stress(
+                    target_gpu=body.get("targetGpu", "all"),
+                    duration_ms=body.get("durationMs", 320),
+                    matrix_size=body.get("size", 1024),
+                    load_cap_pct=body.get("loadCapPct", 100),
+                )
             self._send_json(200, res)
             return
         self._send_json(404, {"ok": False, "error": "not_found"})

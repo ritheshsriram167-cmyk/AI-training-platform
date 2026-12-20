@@ -23,6 +23,8 @@
       this.activeAnimationType = 'idle';
       this.lastReportedFps = 0;
       this.loadTestActive = false;
+      this.skippedCount = 0;
+      this.liveStageTarget = 'Idle';
     }
 
     attachKernel(kernel) {
@@ -39,17 +41,20 @@
       return { ok: true };
     }
 
-    configure({ dedicatedThread, isCloud, loadTestActive, fps } = {}) {
+    configure({ dedicatedThread, isCloud, loadTestActive, fps, skippedCount, liveStageTarget } = {}) {
       if (typeof dedicatedThread === 'boolean') this.dedicatedThread = dedicatedThread;
       if (typeof isCloud === 'boolean') this.maxDpr = isCloud ? 2 : 3;
       if (typeof loadTestActive === 'boolean') this.loadTestActive = loadTestActive;
       if (Number.isFinite(Number(fps))) this.lastReportedFps = Number(fps);
+      if (Number.isFinite(Number(skippedCount))) this.skippedCount = Math.max(0, Number(skippedCount));
+      if (liveStageTarget !== undefined) this.liveStageTarget = String(liveStageTarget || 'Idle');
       if (this.kernel?.bridge) {
         this.kernel.bridge.emit('graphics<->resource', this.id, 'resource', 'graphics_telemetry', {
           targetFps: this.targetFps,
           maxDpr: this.maxDpr,
           dedicatedThread: this.dedicatedThread,
-          summary: `Anim Core @ ${this.targetFps}fps · DPR <= ${this.maxDpr}x`,
+          skippedCount: this.skippedCount,
+          summary: `Fixed Calm Anim (${this.liveStageTarget} · Skipped ${this.skippedCount})`,
         });
       }
     }
@@ -68,8 +73,8 @@
         id: this.id,
         name: this.name,
         state: this.loadTestActive ? 'STRESS' : 'ACTIVE',
-        role: 'Slow Fixed-Rate Visual Core (~32 FPS)',
-        summary: `${modeLbl} · ${this.activeAnimationType} · DPR <= ${this.maxDpr}x`,
+        role: 'Independent Fixed-Rate Skippable Animator (~32 FPS)',
+        summary: `${modeLbl} · ${this.activeAnimationType} (${this.liveStageTarget} · Skipped ${this.skippedCount})`,
       };
     }
   }

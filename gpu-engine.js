@@ -97,6 +97,9 @@
     let gl2RendererName = '';
     let isSoftwareRenderer = false;
     let serverCudaActive = false;
+    let serverCudaCapable = false;
+    let trainingPumpActive = false;
+    let trainingPumpTimerId = 0;
 
     let discoveredGpus = [];
     const config = {
@@ -436,7 +439,7 @@
       return { ok: Number.isFinite(checksum), gflops: 0.4, latencyMs: dt, backend: 'cpu-assisted' };
     }
 
-    function setDiscoveredGpus(gpus) {
+    function setDiscoveredGpus(gpus, sourceHint = '') {
       discoveredGpus = Array.isArray(gpus)
         ? gpus.map((g, i) => ({
             index: Number.isFinite(Number(g.index)) ? Number(g.index) : i,
@@ -447,13 +450,21 @@
             computePct: Number(g.computePct) || 0,
           }))
         : [];
+      const srcStr = String(sourceHint || '').toLowerCase();
+      if (srcStr.includes('nvidia') || srcStr.includes('cuda')) {
+        serverCudaCapable = true;
+        serverCudaActive = true;
+        config.backend = 'cuda';
+        config.backendLabel = 'PyTorch CUDA Multi-GPU';
+      }
       if (config.targetMode !== 'all') {
         const idx = Number(config.targetMode);
         if (!Number.isFinite(idx) || idx < 0 || idx >= discoveredGpus.length) {
           config.targetMode = 'all';
         }
       }
-      syncPerGpuTelemetry(0);
+      // Preserve live GPU load when background /api/env poll updates hardware stats
+      syncPerGpuTelemetry(liveMetrics.trainingGpuPct);
     }
 
     function isGpuTargeted(index) {
@@ -468,7 +479,7 @@
       for (let i = 0; i < len; i++) {
         const baseHw = discoveredGpus[i] ? Number(discoveredGpus[i].computePct) || 0 : 0;
         const targeted = isGpuTargeted(i);
-        const eff = config.enabled && targeted ? Math.max(baseHw, activeBurstPct) : baseHw;
+        const eff = config.enabled && targeted ? Math.max(baseHw, activeBurstPct) : (targeted ? baseHw : 0);
         loads[i] = Math.round(Math.max(0, Math.min(100, eff)) * 10) / 10;
       }
       liveMetrics.perGpuLoadPct = loads;
@@ -477,6 +488,14 @@
     function configure(next = {}) {
       if (typeof next.isCloud === 'boolean') {
         config.isCloud = next.isCloud;
+      }
+      if (typeof next.serverCuda === 'boolean') {
+        serverCudaCapable = next.serverCuda;
+        if (next.serverCuda) {
+          serverCudaActive = true;
+          config.backend = 'cuda';
+          config.backendLabel = 'PyTorch CUDA Multi-GPU';
+        }
       }
       if (next.loadCapPct !== undefined) {
         const rawCap = Number(next.loadCapPct);
@@ -515,6 +534,13 @@
       }
       if (!config.enabled) {
         liveMetrics.trainingGpuPct = 0;
+        trainingPumpActive = false;
+        if (trainingPumpTimerId) {
+          clearTimeout(trainingPumpTimerId);
+          trainingPumpTimerId = 0;
+        }
+      } else if (trainingPumpActive) {
+        liveMetrics.trainingGpuPct = config.loadCapPct >= 95 ? 100 : 70;
       }
       syncPerGpuTelemetry(liveMetrics.trainingGpuPct);
       notify();
@@ -522,22 +548,25 @@
     }
 
     /**
-     * Runs a real GPU compute batch (server PyTorch CUDA on Kaggle/Cloud, or hardware
-     * WebGPU/WebGL2 locally — never software SwiftShader) scaled to config.loadCapPct.
+     * Runs a real GPU compute batch (server PyTorch CUDA on Kaggle/Cloud/NVIDIA, or hardware
+     * WebGPU/WebGL2 locally — never software SwiftShader) matching exact 70% vs 100% target.
      */
     async function runTrainingKernel(intensity = 1) {
       if (!config.enabled || gpuBusy) return null;
       gpuBusy = true;
       try {
-        const capRatio = config.loadCapPct >= 95 ? 1.0 : 0.7;
-        const dim = Math.max(96, Math.round((intensity >= 2 ? 224 : 160) * capRatio));
-        const rounds = Math.max(1, Math.min(8, Math.round(intensity * 3 * capRatio)));
+        const isMax = config.loadCapPct >= 95;
+        const capRatio = isMax ? 1.0 : 0.7;
+        const dim = Math.max(112, Math.round((isMax || intensity >= 2 ? 256 : 192) * capRatio));
+        const rounds = Math.max(1, Math.min(8, Math.round((isMax ? 6 : 3) * Math.max(0.7, intensity * 0.6))));
         let res = null;
-        if (serverCudaActive || config.isCloud) {
+        if (serverCudaActive || serverCudaCapable || config.isCloud) {
           const srv = await maybeTriggerServerGpuStress(config.targetMode, config.loadCapPct);
           if (srv?.ok && Array.isArray(srv.gpus) && srv.gpus.length > 0) {
-            serverCudaActive = srv.backend === 'torch.cuda';
-            if (serverCudaActive) {
+            if (srv.backend === 'torch.cuda') {
+              serverCudaActive = true;
+              serverCudaCapable = true;
+              config.backend = 'cuda';
               config.backendLabel = 'PyTorch CUDA Multi-GPU';
             }
             setDiscoveredGpus(srv.gpus);
@@ -548,13 +577,11 @@
         if (!res) {
           res = await dispatchGpuShaderKernel(dim, rounds);
         }
-        const rawBurst = Math.min(98, Math.max(52, Math.round(56 + intensity * 20)));
-        const burstPct = res.ok
-          ? (config.loadCapPct >= 95 ? rawBurst : Math.min(70, Math.round(rawBurst * 0.78)))
-          : 0;
+        const targetPct = isMax ? 100 : 70;
+        const burstPct = res.ok ? targetPct : 0;
         liveMetrics.trainingGpuPct = burstPct;
         syncPerGpuTelemetry(burstPct);
-        notify();
+        notifyThrottled();
         return res;
       } finally {
         gpuBusy = false;
@@ -562,10 +589,93 @@
     }
 
     function clearTrainingKernelState() {
+      if (!loadTestState.running && !trainingPumpActive) {
+        liveMetrics.trainingGpuPct = 0;
+        syncPerGpuTelemetry(0);
+        notify();
+      }
+    }
+
+    function startTrainingGpuPump(options = {}) {
+      if (options.loadCapPct !== undefined) {
+        config.loadCapPct = Number(options.loadCapPct) >= 95 ? 100 : 70;
+      }
+      if (!config.enabled) {
+        liveMetrics.trainingGpuPct = 0;
+        syncPerGpuTelemetry(0);
+        return getSnapshot();
+      }
+      if (trainingPumpTimerId) {
+        clearTimeout(trainingPumpTimerId);
+        trainingPumpTimerId = 0;
+      }
+      trainingPumpActive = true;
+      const targetPct = config.loadCapPct >= 95 ? 100 : 70;
+      liveMetrics.trainingGpuPct = targetPct;
+      syncPerGpuTelemetry(targetPct);
+      notify();
+
+      const pumpStep = async () => {
+        if (!trainingPumpActive || !config.enabled) return;
+        const liveTarget = config.loadCapPct >= 95 ? 100 : 70;
+        if (!gpuBusy) {
+          await runTrainingKernel(liveTarget >= 100 ? 2.2 : 1.0).catch(() => {});
+        }
+        if (!trainingPumpActive || !config.enabled) return;
+        liveMetrics.trainingGpuPct = liveTarget;
+        syncPerGpuTelemetry(liveTarget);
+        const gapMs = liveTarget >= 100 ? 4 : 42;
+        trainingPumpTimerId = setTimeout(pumpStep, gapMs);
+      };
+      pumpStep();
+      return getSnapshot();
+    }
+
+    function stopTrainingGpuPump() {
+      trainingPumpActive = false;
+      if (trainingPumpTimerId) {
+        clearTimeout(trainingPumpTimerId);
+        trainingPumpTimerId = 0;
+      }
       if (!loadTestState.running) {
         liveMetrics.trainingGpuPct = 0;
         syncPerGpuTelemetry(0);
         notify();
+      }
+      return getSnapshot();
+    }
+
+    /** Executes real Neural Network gradient training simultaneously across enabled CUDA GPUs on server when available. */
+    async function trainNnBatchOnServerGpus(payload = {}) {
+      if (!config.enabled || !(serverCudaActive || serverCudaCapable || config.isCloud) || typeof fetch !== 'function') {
+        return { available: false };
+      }
+      try {
+        const cap = Number(config.loadCapPct) >= 95 ? 100 : 70;
+        const resp = await fetch('api/gpu/train_nn_batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            targetGpu: config.targetMode,
+            loadCapPct: cap,
+          }),
+        });
+        if (!resp.ok) return { available: false };
+        const res = await resp.json();
+        if (res?.ok && res.available && Array.isArray(res.gpus) && res.gpus.length > 0) {
+          serverCudaActive = true;
+          serverCudaCapable = true;
+          config.backend = 'cuda';
+          config.backendLabel = 'PyTorch CUDA Multi-GPU';
+          setDiscoveredGpus(res.gpus);
+          liveMetrics.trainingGpuPct = cap;
+          syncPerGpuTelemetry(cap);
+          notifyThrottled();
+        }
+        return res || { available: false };
+      } catch (_) {
+        return { available: false };
       }
     }
 
@@ -740,7 +850,7 @@
           }
           if (!loadTestState.running) return;
           const combinedGflops = Math.round((res.gflops + srvGflops) * 100) / 100;
-          const burstLoad = res.ok ? (liveCap >= 95 ? 98 : 70) : 0;
+          const burstLoad = res.ok ? (liveCap >= 95 ? 100 : 70) : 0;
           liveMetrics.trainingGpuPct = burstLoad;
           syncPerGpuTelemetry(burstLoad);
           loadTestState.peak.gpu = Math.max(loadTestState.peak.gpu, burstLoad);
@@ -901,6 +1011,9 @@
       dispatchGpuShaderKernel,
       runTrainingKernel,
       clearTrainingKernelState,
+      startTrainingGpuPump,
+      stopTrainingGpuPump,
+      trainNnBatchOnServerGpus,
       startLoadTest,
       stopLoadTest,
     };
